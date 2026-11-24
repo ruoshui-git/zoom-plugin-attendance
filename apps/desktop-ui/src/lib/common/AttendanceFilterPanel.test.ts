@@ -26,4 +26,45 @@ describe("AttendanceFilterPanel", () => {
     await fireEvent.click(Array.from(container.querySelectorAll(".filter-chip")).find((chip) => chip.textContent === "B")!);
     expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["Ada", "Visitor"]);
   });
+
+  it("shows only Camera in generic mode", () => {
+    const { container } = render(AttendanceFilterPanel, { rows: [], mode: "generic", initiallyOpen: true });
+    expect(container.querySelector('[data-section="camera"]')).toBeTruthy();
+    expect(container.querySelector('[data-section="group"]')).toBeNull();
+    expect(container.querySelector('[data-section="expectation"]')).toBeNull();
+  });
+
+  it("filters camera-off rows with the now basis", async () => {
+    const onRows = vi.fn();
+    const rows = [
+      { canonicalName: "On", isCurrentlyPresent: true, media: { videoOn: true } },
+      { canonicalName: "Off", isCurrentlyPresent: true, media: { videoOn: false } },
+    ];
+    const { container } = render(AttendanceFilterPanel, { rows, cameraBasis: "now", initiallyOpen: true, onRows });
+    const chip = Array.from(container.querySelectorAll(".filter-chip")).find((item) => item.textContent?.includes("Camera off"))!;
+    await fireEvent.click(chip);
+    expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["On"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
+    expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["Off", "On"]);
+  });
+
+  it("shows historical camera labels", () => {
+    const { container } = render(AttendanceFilterPanel, { rows: [{ cameraOnMinutes: 1 }], initiallyOpen: true });
+    expect(container.textContent).toContain("Turned on");
+  });
+
+  it("puts Camera in the sortable section list in roster mode and collapses it with Collapse All", async () => {
+    const rows = [{ canonicalName: "Ada", group: "A", isExpected: true, cameraOnMinutes: null }];
+    const { container } = render(AttendanceFilterPanel, { rows, roster: [{ group: "A" }], mode: "roster", initiallyOpen: true });
+    const sections = Array.from(container.querySelectorAll(".section-wrapper > .filter-group")).map((el) => el.getAttribute("data-section"));
+    expect(sections).toEqual(["group", "camera"]);
+    expect(container.querySelector('[data-section="camera"] .drag-handle')).toBeTruthy();
+    const noData = Array.from(container.querySelectorAll('[data-section="camera"] .filter-chip')).find((chip) => chip.textContent?.includes("No data"))!;
+    expect(noData.getAttribute("title")).toBe("This record has no camera data for this person");
+    expect(noData.textContent).toContain("· 1");
+    await fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(container.querySelector('[data-section="camera"] .filter-chip')).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(container.querySelector('[data-section="camera"] .filter-chip')).toBeTruthy();
+  });
 });
