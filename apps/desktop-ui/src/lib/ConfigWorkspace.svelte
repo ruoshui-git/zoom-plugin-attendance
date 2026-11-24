@@ -677,7 +677,7 @@
                 </td><td>{#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}</td><td>{c.notes || c.reason}</td><td>
                   {c.aliasImpact || 0}
                 </td>
-              </tr>{/each}
+              </tr>{:else}<tr><td colspan="100" class="empty-changes">{t("此文件没有变更", "No changes in this file")}</td></tr>{/each}
           </tbody>
         </table>
       </div>
@@ -837,4 +837,5 @@
   .error {
     color: #b42318;
   }
+  .empty-changes{padding:18px;text-align:center;color:var(--muted);font-size:11px}
 </style>

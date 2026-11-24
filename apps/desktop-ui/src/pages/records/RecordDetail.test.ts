@@ -174,4 +174,19 @@ describe("RecordDetail attendance filters", () => {
     const { container } = render(RecordDetail);
     expect(container.querySelector(".group-cell")?.textContent).toBe("未分组");
   });
+
+  it("tells an empty record apart from rows hidden by filters", async () => {
+    settings.set({ filterDefaultsClosed: false });
+    record.set({ rows: [], summary: {}, loading: false });
+    meeting.set({ instanceId: "i", topic: "T" } as any);
+    const { unmount } = render(RecordDetail);
+    expect(screen.getByText("No participants in this record")).toBeTruthy();
+    unmount();
+    record.set({ rows: [{ canonicalName: "Ada", currentStatus: "present", hasBeenSeen: true, tags: ["seen"] }], summary: { total: 1 }, loading: false });
+    render(RecordDetail);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "nobody" } });
+    expect(screen.getByText(/No participants match the current filters/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(screen.queryByText(/No participants match/)).toBeNull();
+  });
 });
