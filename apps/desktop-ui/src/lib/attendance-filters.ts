@@ -48,7 +48,7 @@ export function applyFilterDragEnd(orders: { sections: string[]; groups: string[
   const source = event?.operation?.source ?? event?.source;
   const key = source?.type === 'filter-section' ? 'sections' : source?.type === 'filter-group' ? 'groups' : source?.type === 'filter-expectation' ? 'expectations' : source?.type === 'filter-camera' ? 'cameras' : null;
   if (!key) return { ...orders, sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations] };
-  const current = key === 'sections' ? visibleSections : orders[key];
+  const current = key === 'sections' ? visibleSections : (orders[key] ?? []);
   const moved = useMove(current.map((id) => ({ id })), event).map((item) => item.id);
   return { ...orders, [key]: key === 'sections' ? mergeVisibleOrder(orders.sections, visibleSections, moved) : moved };
 }
