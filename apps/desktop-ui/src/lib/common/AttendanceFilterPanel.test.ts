@@ -52,4 +52,19 @@ describe("AttendanceFilterPanel", () => {
     const { container } = render(AttendanceFilterPanel, { rows: [{ cameraOnMinutes: 1 }], initiallyOpen: true });
     expect(container.textContent).toContain("Turned on");
   });
+
+  it("puts Camera in the sortable section list in roster mode and collapses it with Collapse All", async () => {
+    const rows = [{ canonicalName: "Ada", group: "A", isExpected: true, cameraOnMinutes: null }];
+    const { container } = render(AttendanceFilterPanel, { rows, roster: [{ group: "A" }], mode: "roster", initiallyOpen: true });
+    const sections = Array.from(container.querySelectorAll(".section-wrapper > .filter-group")).map((el) => el.getAttribute("data-section"));
+    expect(sections).toEqual(["group", "camera"]);
+    expect(container.querySelector('[data-section="camera"] .drag-handle')).toBeTruthy();
+    const noData = Array.from(container.querySelectorAll('[data-section="camera"] .filter-chip')).find((chip) => chip.textContent?.includes("No data"))!;
+    expect(noData.getAttribute("title")).toBe("This record has no camera data for this person");
+    expect(noData.textContent).toContain("· 1");
+    await fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(container.querySelector('[data-section="camera"] .filter-chip')).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(container.querySelector('[data-section="camera"] .filter-chip')).toBeTruthy();
+  });
 });
