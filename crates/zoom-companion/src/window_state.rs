@@ -18,10 +18,16 @@ pub struct WindowState {
     #[serde(default)] pub compact: Option<Rect>,
 }
 impl Default for WindowState { fn default() -> Self { Self { mode: Mode::Full, pinned: false, full: None, compact: None } } }
-pub fn load(path: impl AsRef<Path>) -> WindowState { fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+pub fn load(path: impl AsRef<Path>) -> WindowState {
+    let mut state: WindowState = fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // A compact size below the minimum was saved for the old summary-card layout; use the new default instead.
+    let (min_w, min_h) = compact_min();
+    if state.compact.is_some_and(|r| r.width < min_w || r.height < min_h) { state.compact = None; }
+    state
+}
 pub fn save(path: impl AsRef<Path>, state: &WindowState) { if let Some(parent)=path.as_ref().parent(){let _=fs::create_dir_all(parent);} if let Ok(b)=serde_json::to_vec_pretty(state){let _=fs::write(path,b);} }
-pub const fn compact_default() -> (u32,u32) { (380,260) }
-pub const fn compact_min() -> (u32,u32) { (320,200) }
+pub const fn compact_default() -> (u32,u32) { (420,680) }
+pub const fn compact_min() -> (u32,u32) { (340,360) }
 pub const fn full_default() -> (u32,u32) { (1280,820) }
 pub fn usable(rect: Rect, monitors: &[Rect]) -> bool {
     monitors.iter().any(|m| {
@@ -47,6 +53,7 @@ pub fn target_rect_for(state: &WindowState, mode: Mode, current_top_left: (i32,i
  #[test] fn round_trip(){let p=path();let s=WindowState{mode:Mode::Compact,pinned:true,full:Some(Rect{x:1,y:2,width:900,height:600}),compact:None};save(&p,&s);assert_eq!(load(&p),s);let _=fs::remove_file(p);}
  #[test] fn offscreen_rect_rejected(){assert!(!usable(Rect{x:0,y:0,width:300,height:200},&[Rect{x:500,y:500,width:1000,height:800}]));}
  #[test] fn partially_visible_rect_kept(){assert!(usable(Rect{x:-300,y:10,width:500,height:300},&[Rect{x:0,y:0,width:1200,height:800}]));}
+ #[test] fn load_drops_compact_size_below_minimum(){let p=path();let small=WindowState{compact:Some(Rect{x:1,y:2,width:380,height:260}),..WindowState::default()};save(&p,&small);assert_eq!(load(&p).compact,None);let ok=Rect{x:1,y:2,width:420,height:680};save(&p,&WindowState{compact:Some(ok),..WindowState::default()});assert_eq!(load(&p).compact,Some(ok));let _=fs::remove_file(p);}
  #[test] fn remember_rect_updates_requested_mode(){let mut s=WindowState::default();let r=Rect{x:4,y:5,width:6,height:7};remember_rect(&mut s,Mode::Compact,r);assert_eq!(s.compact,Some(r));assert_eq!(s.full,None);}
  #[test] fn target_rect_uses_compact_size_and_current_position(){let mut s=WindowState::default();s.compact=Some(Rect{x:100,y:100,width:400,height:300});assert_eq!(target_rect_for(&s,Mode::Compact,(10,20),&[]),Rect{x:10,y:20,width:400,height:300});}
  #[test] fn target_rect_rejects_offscreen_full_rect(){let mut s=WindowState::default();s.full=Some(Rect{x:9000,y:9000,width:900,height:600});assert_eq!(target_rect_for(&s,Mode::Full,(0,0),&[Rect{x:0,y:0,width:1200,height:800}]),Rect{x:0,y:0,width:1280,height:820});}
