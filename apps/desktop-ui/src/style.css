@@ -84,3 +84,5 @@ td{padding:8px 11px;color:#3d3d56}
 .config-workspace th,.profile-workspace th{position:sticky;top:0;z-index:1}
 .config-workspace .config-tabs button,.profile-workspace .toolbar button{min-height:29px}
 .settings-toggle{display:flex;align-items:center;margin:14px 0;color:#596273;font-size:12px}
+/* dnd-kit drag overlay: its box is placed in viewport px, so undo the root UI zoom on the box and reapply it to the content. */
+[data-dnd-overlay]{zoom:var(--ui-zoom-inverse,1)}[data-dnd-overlay]>*{zoom:var(--ui-zoom,1)}

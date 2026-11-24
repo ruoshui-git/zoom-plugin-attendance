@@ -64,15 +64,14 @@ export function normalizeSearchName(value: string) {
   return value.trim().toLowerCase().replace(/[\s　]+/g, '').replace(/[()（）[\]【】{}<>《》"'“”‘’.,，。!！?？、:：;；\-_]/g, '');
 }
 
-export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string[]; groups?: string[]; expectations?: string[]; selectedGroups?: string[]; selectedExpectations?: string[]; ascending?: boolean } = {}) {
-  const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, groups = [], expectations = ['expected', 'unexpected'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], ascending = true } = options;
+export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string[]; groups?: string[]; expectations?: string[]; cameras?: string[]; selectedGroups?: string[]; selectedExpectations?: string[]; selectedCameras?: string[]; cameraBasis?: 'now' | 'ever'; ascending?: boolean } = {}) {
+  const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, groups = [], expectations = ['expected', 'unexpected'], cameras = ['on', 'off', 'unknown'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], selectedCameras = ['on', 'off', 'unknown'], cameraBasis = 'ever', ascending = true } = options;
   return [...rows].sort((a, b) => {
     for (const section of sectionOrder) {
-      if (section === 'camera') continue;
-      const aKey = section === 'group' ? groupKey(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
-      const bKey = section === 'group' ? groupKey(b.group) : (b.isExpected === false ? 'unexpected' : 'expected');
-      const order = section === 'group' ? groups : expectations;
-      const selected = section === 'group' ? selectedGroups : selectedExpectations;
+      const aKey = section === 'camera' ? cameraKey(a, cameraBasis) : section === 'group' ? groupKey(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
+      const bKey = section === 'camera' ? cameraKey(b, cameraBasis) : section === 'group' ? groupKey(b.group) : (b.isExpected === false ? 'unexpected' : 'expected');
+      const order = section === 'camera' ? cameras : section === 'group' ? groups : expectations;
+      const selected = section === 'camera' ? selectedCameras : section === 'group' ? selectedGroups : selectedExpectations;
       const diff = Number(selected.includes(bKey)) - Number(selected.includes(aKey)) || order.indexOf(aKey) - order.indexOf(bKey);
       if (diff) return diff;
     }
