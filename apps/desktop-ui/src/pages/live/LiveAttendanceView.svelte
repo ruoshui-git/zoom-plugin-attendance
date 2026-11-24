@@ -9,7 +9,7 @@
   import { settings } from "../../lib/stores";
   import StatusBadge from "../../lib/common/StatusBadge.svelte";
   import NameMatchingPanel from "../../lib/NameMatchingPanel.svelte";
-  import { statusLabel, statusStyle } from "../../lib/status-style";
+  import { statusLabel, statusStyle, compactStatusLabel } from "../../lib/status-style";
   import { getDecisionActionLabel, getParticipantLocationLabel } from "../../lib/session-labels";
   import { groupLabel } from "../../lib/group-label";
   import { toast } from "../../lib/toast";
@@ -20,6 +20,7 @@
   import Tooltip from "../../lib/common/Tooltip.svelte";
   import { cameraCell, micCell, audioMarker, cameraTooltip, micTooltip, cameraOffCount, cameraStateLabel } from "../../lib/media-labels";
   export let view = "status", record: any = {}, state: any = {}, events: any[] = [], users: any[] = [], language = "en", configs: any = {}, mode = "generic", profile: any = null;
+  export let compact = false;
   export let onCaptureManual: () => Promise<any> | any = () => {}; export let onCaptureHands: () => Promise<any> | any = () => {};
   export let onDecision: (d: any) => Promise<void> = async () => {}; export let onRevert: (id: string) => Promise<void> = async () => {};
   export let onOverrides: (p?: any) => Promise<boolean | void> = async () => {}; export let onSelectProfile: (id: string) => Promise<boolean | void> = async () => {}; export let onModeChange: (mode: string) => Promise<void> = async () => {};
