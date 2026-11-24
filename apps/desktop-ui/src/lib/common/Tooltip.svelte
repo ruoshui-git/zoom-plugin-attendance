@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import type { Snippet } from "svelte";
+  import { toCssPx } from "../css-zoom";
 
   /**
    * Hover/focus tooltip for icon-only controls (port of AttendFlow's Tooltip).
@@ -23,9 +24,10 @@
     const trigger = (host.firstElementChild as HTMLElement | null) ?? host;
     const r = trigger.getBoundingClientRect();
     const bw = bubble?.offsetWidth ?? 0, bh = bubble?.offsetHeight ?? 0;
-    below = r.top - GAP - bh < EDGE;
-    top = below ? r.bottom + GAP : r.top - GAP - bh;
-    left = Math.min(Math.max(r.left + r.width / 2 - bw / 2, EDGE), window.innerWidth - bw - EDGE);
+    const rect = { left: toCssPx(r.left), right: toCssPx(r.right), top: toCssPx(r.top), bottom: toCssPx(r.bottom), width: toCssPx(r.width) };
+    below = rect.top - GAP - bh < EDGE;
+    top = below ? rect.bottom + GAP : rect.top - GAP - bh;
+    left = Math.min(Math.max(rect.left + rect.width / 2 - bw / 2, EDGE), toCssPx(window.innerWidth) - bw - EDGE);
   }
   function show() {
     if (!text) return;

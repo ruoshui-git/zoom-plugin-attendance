@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { toCssPx } from "../css-zoom";
   export let targetTable: HTMLTableElement | null = null;
   let content = "", x = 0, y = 0, timer: ReturnType<typeof setTimeout> | undefined;
   function hide() { if (timer) clearTimeout(timer); timer = undefined; content = ""; }
@@ -9,9 +10,9 @@
     if (!cell || cell.scrollWidth <= cell.clientWidth) return;
     const text = cell.innerText || cell.textContent || "";
     if (!text.trim()) return;
-    timer = setTimeout(() => { content = text; x = Math.min(event.clientX + 12, window.innerWidth - 340); y = Math.min(event.clientY + 14, window.innerHeight - 80); timer = undefined; }, 500);
+    timer = setTimeout(() => { content = text; x = Math.min(toCssPx(event.clientX) + 12, toCssPx(window.innerWidth) - 340); y = Math.min(toCssPx(event.clientY) + 14, toCssPx(window.innerHeight) - 80); timer = undefined; }, 500);
   }
-  function move(event: MouseEvent) { if (content) { x = Math.min(event.clientX + 12, window.innerWidth - 340); y = Math.min(event.clientY + 14, window.innerHeight - 80); } }
+  function move(event: MouseEvent) { if (content) { x = Math.min(toCssPx(event.clientX) + 12, toCssPx(window.innerWidth) - 340); y = Math.min(toCssPx(event.clientY) + 14, toCssPx(window.innerHeight) - 80); } }
   function leave(event: MouseEvent) { if (!(event.relatedTarget as HTMLElement | null)?.closest("td, th")) hide(); }
   // Re-attach when the table element changes; always detach on destroy.
   let attached: HTMLTableElement | null = null;
