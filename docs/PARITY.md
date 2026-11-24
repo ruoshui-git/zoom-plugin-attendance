@@ -223,7 +223,8 @@ Tick items off here as they land.
 - Import of AttendFlow backups and session bundles (migration path).
 - In-app Zoom sign-in/sign-out with token revocation; Zoom connection banner.
 - Native window (WebView2); browser access via `zoom-companion serve`.
-- Always-on-top pin and a compact live window; window mode, size, position and pin are remembered.
+- Always-on-top pin and a compact live window; window mode, size, position and pin are remembered. The compact window (default 420×680) mirrors AttendFlow's Meeting Client: thin title bar with a ⋯ actions menu, underline tabs, summary strip with one-character status initials (到 全 迟 返 退 缺 忽 总 / Se FP Lt R LE A Ig T), and the full live tabs with initial-letter status badges.
+- Camera filter chip section (live: camera on/off now; records: ever turned on / never on); filters only, never changes status or sort order.
 - Hand log closes raises when a participant leaves with a hand up, and lowers from the participant
   flag (lower-all, flag-only).
 - Custom record names (rename any record; default title stays visible).
