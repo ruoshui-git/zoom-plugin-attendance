@@ -55,7 +55,7 @@
   </div>
   {#if filterOpen}
     <div class="filter-panel-body"><div class="filter-name-search"><div class="filter-name-input-wrap"><input class="filter-name-input" aria-label={t('搜索姓名','Search names')} placeholder={t('姓名/拼音…','Name / pinyin…')} bind:value={search}/>{#if search}<Tooltip text={t('清除','Clear')}><button class="filter-name-clear" aria-label={t('清除','Clear')} onclick={() => search = ''}>✕</button></Tooltip>{/if}</div><Tooltip text={t('切换姓名排序方向','Toggle name sort direction')}><button class="sort-dir-btn" aria-label={t('切换姓名排序方向','Toggle name sort direction')} onclick={() => ascending = !ascending}>{ascending ? 'A→Z' : 'Z→A'}</button></Tooltip></div>
-    {#if rosterMode}      <DragDropProvider {sensors} onDragEnd={handleDragEnd}>{#each sectionOrder.filter((s) => s !== 'expectation' || rows.some((r: any) => r.isExpected === false)) as section, si (section)}
+    {#if rosterMode}      <DragDropProvider {sensors} onDragEnd={handleDragEnd}>{#each sectionOrder.filter((s) => s !== 'camera' && (s !== 'expectation' || rows.some((r: any) => r.isExpected === false))) as section, si (section)}
         {@const sortable = createSortable({id: section, index: si, type: 'filter-section', accept: 'filter-section'})}
         <div class="section-wrapper" data-dragging={sortable.isDragging ? 'true' : undefined} data-over={sortable.isDropTarget ? 'true' : undefined} {@attach sortable.attach}>
         <section class="filter-group" data-section={section}>

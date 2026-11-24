@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyFilterDragEnd, filterAttendanceRows, reorderItems, sortAttendanceRows, sortGroupsByProfilePatterns, rowMatchesSearch } from './attendance-filters';
+import { applyFilterDragEnd, cameraKey, filterAttendanceRows, reorderItems, sortAttendanceRows, sortGroupsByProfilePatterns, rowMatchesSearch } from './attendance-filters';
 
 const rows = [
   { canonicalName: '乙', pinyin: 'yi', currentStatus: 'present', group: 'B', isExpected: true, tags: ['seen'] },
@@ -8,6 +8,24 @@ const rows = [
 ];
 
 describe('attendance filters', () => {
+  it('classifies camera state for current and historical bases', () => {
+    expect(cameraKey({isCurrentlyPresent:true,media:{videoOn:true}},'now')).toBe('on');
+    expect(cameraKey({isCurrentlyPresent:true,media:{videoOn:false}},'now')).toBe('off');
+    expect(cameraKey({isCurrentlyPresent:false,media:{videoOn:true}},'now')).toBe('unknown');
+    expect(cameraKey({isCurrentlyPresent:true,media:{}},'now')).toBe('unknown');
+    expect(cameraKey({cameraOnMinutes:2},'ever')).toBe('on');
+    expect(cameraKey({cameraOnMinutes:0},'ever')).toBe('off');
+    expect(cameraKey({cameraOnMinutes:null},'ever')).toBe('unknown');
+    expect(cameraKey({},'ever')).toBe('unknown');
+    expect(cameraKey({cameraOnMinutes:Infinity},'ever')).toBe('unknown');
+  });
+  it('ignores camera section for sorting', () => {
+    expect(sortAttendanceRows(rows,{sectionOrder:['camera']})).toEqual(sortAttendanceRows(rows,{sectionOrder:[]}));
+  });
+  it('reorders camera chips', () => {
+    const result=applyFilterDragEnd({sections:['camera'],groups:[],expectations:[],cameras:['on','off','unknown']},{source:{type:'filter-camera'}},(items)=>[...items].reverse());
+    expect(result.cameras).toEqual(['unknown','off','on']);
+  });
   it('section order moves group priority ahead of roster scope', () => {
     const expectedFirst = sortAttendanceRows(rows, { sectionOrder: ['expectation', 'group'], groups: ['A','B'], selectedGroups: ['A','B'] });
     const groupFirst = sortAttendanceRows(rows, { sectionOrder: ['group', 'expectation'], groups: ['B','A'], selectedGroups: ['A','B'] });

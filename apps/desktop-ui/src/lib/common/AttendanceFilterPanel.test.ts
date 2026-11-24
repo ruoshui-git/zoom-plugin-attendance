@@ -26,4 +26,30 @@ describe("AttendanceFilterPanel", () => {
     await fireEvent.click(Array.from(container.querySelectorAll(".filter-chip")).find((chip) => chip.textContent === "B")!);
     expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["Ada", "Visitor"]);
   });
+
+  it("shows only Camera in generic mode", () => {
+    const { container } = render(AttendanceFilterPanel, { rows: [], mode: "generic", initiallyOpen: true });
+    expect(container.querySelector('[data-section="camera"]')).toBeTruthy();
+    expect(container.querySelector('[data-section="group"]')).toBeNull();
+    expect(container.querySelector('[data-section="expectation"]')).toBeNull();
+  });
+
+  it("filters camera-off rows with the now basis", async () => {
+    const onRows = vi.fn();
+    const rows = [
+      { canonicalName: "On", isCurrentlyPresent: true, media: { videoOn: true } },
+      { canonicalName: "Off", isCurrentlyPresent: true, media: { videoOn: false } },
+    ];
+    const { container } = render(AttendanceFilterPanel, { rows, cameraBasis: "now", initiallyOpen: true, onRows });
+    const chip = Array.from(container.querySelectorAll(".filter-chip")).find((item) => item.textContent?.includes("Camera off"))!;
+    await fireEvent.click(chip);
+    expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["On"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
+    expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["Off", "On"]);
+  });
+
+  it("shows historical camera labels", () => {
+    const { container } = render(AttendanceFilterPanel, { rows: [{ cameraOnMinutes: 1 }], initiallyOpen: true });
+    expect(container.textContent).toContain("Turned on");
+  });
 });
