@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "../ui";
   import Tooltip from "./Tooltip.svelte";
+  import { toCssPx } from "../css-zoom";
   export let open = false;
   export let title = '';
   export let closeLabel = '';
@@ -9,9 +10,9 @@
   export let maxWidth = 1200;
   export let onClose: () => void = () => {};
   let panelWidth = width, resizing = false, justResized = false, startX = 0, startWidth = 0;
-  function clamp(candidate: number) { const upper = Math.min(maxWidth, Math.max(320, window.innerWidth - 16)); return Math.max(Math.min(minWidth, upper), Math.min(upper, candidate)); }
-  function beginResize(event: MouseEvent) { event.preventDefault(); event.stopPropagation(); resizing = true; startX = event.clientX; startWidth = panelWidth; document.addEventListener('mousemove', resize); document.addEventListener('mouseup', endResize); }
-  function resize(event: MouseEvent) { if (resizing) panelWidth = clamp(startWidth + startX - event.clientX); }
+  function clamp(candidate: number) { const upper = Math.min(maxWidth, Math.max(320, toCssPx(window.innerWidth) - 16)); return Math.max(Math.min(minWidth, upper), Math.min(upper, candidate)); }
+  function beginResize(event: MouseEvent) { event.preventDefault(); event.stopPropagation(); resizing = true; startX = toCssPx(event.clientX); startWidth = panelWidth; document.addEventListener('mousemove', resize); document.addEventListener('mouseup', endResize); }
+  function resize(event: MouseEvent) { if (resizing) panelWidth = clamp(startWidth + startX - toCssPx(event.clientX)); }
   function endResize() { resizing = false; justResized = true; document.removeEventListener('mousemove', resize); document.removeEventListener('mouseup', endResize); setTimeout(() => justResized = false, 120); }
   function resizeKey(event: KeyboardEvent) { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); const step = event.shiftKey ? 50 : 10; panelWidth = clamp(panelWidth + (event.key === 'ArrowLeft' ? -step : step)); /* AttendFlow: 10px, Shift 50px */ } }
   function closeFromBackdrop() { if (!resizing && !justResized) onClose(); }

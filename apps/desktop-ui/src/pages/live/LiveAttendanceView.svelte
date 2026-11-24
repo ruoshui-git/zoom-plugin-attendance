@@ -1,5 +1,6 @@
 <script lang="ts">
   import { DateTime } from "luxon";
+  import { toCssPx } from "../../lib/css-zoom";
   import { t, dateTime, timeOnly } from "../../lib/ui";
   import { formatMinutes } from "../../lib/formatting";
   import { getLiveStatusLabel, getMatchStatusLabel } from "../../lib/session-labels";
@@ -40,8 +41,8 @@
   $: if (`${rosterMode}|${showMic}` !== widthsForLayout) { widthsForLayout = `${rosterMode}|${showMic}`; columnWidths = []; }
   let resizingColumn = -1, resizeStartX = 0, resizeStartWidth = 0;
   function resizeColumn(index: number, width: number) { const count = statusTable?.querySelectorAll("thead th").length || 8; const next = Array.from({ length: count }, (_, i) => columnWidths[i] || 0); next[index] = Math.max(48, width); columnWidths = next; }
-  function startColumnResize(event: MouseEvent, index: number) { event.preventDefault(); resizingColumn = index; resizeStartX = event.clientX; resizeStartWidth = columnWidths[index] || (event.currentTarget as HTMLElement).parentElement?.getBoundingClientRect().width || 80; document.addEventListener("mousemove", handleColumnResize); document.addEventListener("mouseup", stopColumnResize); }
-  function handleColumnResize(event: MouseEvent) { if (resizingColumn >= 0) resizeColumn(resizingColumn, resizeStartWidth + event.clientX - resizeStartX); }
+  function startColumnResize(event: MouseEvent, index: number) { event.preventDefault(); resizingColumn = index; resizeStartX = toCssPx(event.clientX); resizeStartWidth = columnWidths[index] || toCssPx((event.currentTarget as HTMLElement).parentElement?.getBoundingClientRect().width || 80); document.addEventListener("mousemove", handleColumnResize); document.addEventListener("mouseup", stopColumnResize); }
+  function handleColumnResize(event: MouseEvent) { if (resizingColumn >= 0) resizeColumn(resizingColumn, resizeStartWidth + toCssPx(event.clientX) - resizeStartX); }
   function stopColumnResize() { resizingColumn = -1; document.removeEventListener("mousemove", handleColumnResize); document.removeEventListener("mouseup", stopColumnResize); }
   function handleColumnKey(event: KeyboardEvent, index: number) { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); const th = (event.currentTarget as HTMLElement).parentElement; const current = columnWidths[index] || th?.getBoundingClientRect().width || 80; resizeColumn(index, current + (event.key === "ArrowRight" ? 16 : -16)); } }
   let entryTypesInitialized = false;
