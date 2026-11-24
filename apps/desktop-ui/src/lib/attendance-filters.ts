@@ -2,6 +2,12 @@ export const DEFAULT_FILTER_SECTION_ORDER = ['expectation', 'group'];
 export const STATUS_ORDER = ['present', 'late', 'returnedAfterLongAbsence', 'leftEarly', 'missing'];
 import { groupKey } from './group-label';
 
+export function cameraKey(row: any, basis: 'now' | 'ever' = 'ever'): 'on' | 'off' | 'unknown' {
+  if (basis === 'now') return !row?.isCurrentlyPresent || typeof row?.media?.videoOn !== 'boolean' ? 'unknown' : row.media.videoOn ? 'on' : 'off';
+  const value = row?.cameraOnMinutes;
+  return value == null || !Number.isFinite(value) ? 'unknown' : value > 0 ? 'on' : 'off';
+}
+
 export function sortGroupsByProfilePatterns(groups: string[], patterns: string[] = []) {
   const matches = (pattern: string, group: string) => {
     const segments = pattern.trim().split('*'); const startsWildcard = pattern.trim().startsWith('*'); const endsWildcard = pattern.trim().endsWith('*');
@@ -37,11 +43,11 @@ export function mergeVisibleOrder<T>(all: T[], visible: T[], reorderedVisible: T
 }
 
 /** Pure order update used by the filter panel's dnd-kit onDragEnd handler. */
-export function applyFilterDragEnd(orders: { sections: string[]; groups: string[]; expectations: string[] }, event: any, useMove: (items: {id:string}[], event: any) => {id:string}[], visibleSections = orders.sections) {
-  if (event?.canceled) return { sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations] };
+export function applyFilterDragEnd(orders: { sections: string[]; groups: string[]; expectations: string[]; cameras?: string[] }, event: any, useMove: (items: {id:string}[], event: any) => {id:string}[], visibleSections = orders.sections) {
+  if (event?.canceled) return { ...orders, sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations], cameras: orders.cameras ? [...orders.cameras] : undefined };
   const source = event?.operation?.source ?? event?.source;
-  const key = source?.type === 'filter-section' ? 'sections' : source?.type === 'filter-group' ? 'groups' : source?.type === 'filter-expectation' ? 'expectations' : null;
-  if (!key) return { sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations] };
+  const key = source?.type === 'filter-section' ? 'sections' : source?.type === 'filter-group' ? 'groups' : source?.type === 'filter-expectation' ? 'expectations' : source?.type === 'filter-camera' ? 'cameras' : null;
+  if (!key) return { ...orders, sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations] };
   const current = key === 'sections' ? visibleSections : orders[key];
   const moved = useMove(current.map((id) => ({ id })), event).map((item) => item.id);
   return { ...orders, [key]: key === 'sections' ? mergeVisibleOrder(orders.sections, visibleSections, moved) : moved };
@@ -62,6 +68,7 @@ export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string
   const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, groups = [], expectations = ['expected', 'unexpected'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], ascending = true } = options;
   return [...rows].sort((a, b) => {
     for (const section of sectionOrder) {
+      if (section === 'camera') continue;
       const aKey = section === 'group' ? groupKey(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
       const bKey = section === 'group' ? groupKey(b.group) : (b.isExpected === false ? 'unexpected' : 'expected');
       const order = section === 'group' ? groups : expectations;

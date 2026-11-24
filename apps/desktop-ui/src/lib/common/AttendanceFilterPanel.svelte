@@ -1,7 +1,7 @@
 <script lang="ts">
   import { settings } from "../stores";
   import { filterRowsByTag } from "../record-tools";
-  import { applyFilterDragEnd, sortGroupsByProfilePatterns, sortAttendanceRows, rowMatchesSearch } from "../attendance-filters";
+  import { applyFilterDragEnd, sortGroupsByProfilePatterns, sortAttendanceRows, rowMatchesSearch, cameraKey } from "../attendance-filters";
   import { groupKey } from "../group-label";
   import { DragDropProvider, DragOverlay, PointerSensor } from "@dnd-kit/svelte";
   import { PointerActivationConstraints } from "@dnd-kit/dom";
@@ -17,14 +17,16 @@
   export let initiallyOpen = true;
   export let activeFilter = "";
   export let ascending = true;
+  export let cameraBasis: "now" | "ever" = "ever";
   export let onRows: (rows: any[]) => void = () => {};
   export let onActiveFilterChange: (filter: string) => void = () => {};
   let filterOpen = initiallyOpen, appliedFilterDefault = !initiallyOpen;
-  let sectionOrder = ["expectation", "group"], expectationOrder = ["expected", "unexpected"], groupOrder: string[] = [];
+  let sectionOrder = ["expectation", "group", "camera"], expectationOrder = ["expected", "unexpected"], groupOrder: string[] = [], cameraOrder = ["on", "off", "unknown"], selectedCamera = ["on", "off", "unknown"];
   let groupNames: string[] = [], lastProfileOrderKey = "", expectations = ["expected", "unexpected"], selectedGroups: string[] = [];
-  let expectationOpen = true, groupOpen = true, search = "";
+  let expectationOpen = true, groupOpen = true, cameraOpen = true, search = "";
   const sensors = [PointerSensor.configure({ activationConstraints: [new PointerActivationConstraints.Distance({ value: 5 })] })];
-  const t = (zh: string, en: string) => language === "zh-CN" ? zh : en;
+  const t = (zh: string, en: string) => language.startsWith("zh") ? zh : en;
+  const cameraLabel = (key: string) => key === 'on' ? (cameraBasis === 'now' ? t('摄像头开','Camera on') : t('开过摄像头','Turned on')) : key === 'off' ? (cameraBasis === 'now' ? t('摄像头关','Camera off') : t('从未开启','Never on')) : t('无数据','No data');
   $: rosterMode = mode === "roster" && roster.length > 0;
   $: groupNames = [...new Set<string>([...configGroups.map(groupKey), ...roster.map((p: any) => groupKey(p.group))])];
   $: profileGroupOrder = profile?.groupSortOrder?.length ? sortGroupsByProfilePatterns(groupNames, profile.groupSortOrder) : groupNames.slice().sort((a,b) => a.localeCompare(b, "zh-CN"));
@@ -34,14 +36,14 @@
   $: if (groupNames.length && !selectedGroups.length) selectedGroups = [...groupNames];
   $: if ($settings.filterDefaultsClosed !== appliedFilterDefault) { appliedFilterDefault = $settings.filterDefaultsClosed; filterOpen = !$settings.filterDefaultsClosed; }
   $: sortedRows = sortAttendanceRows(rows, { sectionOrder: rosterMode ? sectionOrder : [], groups: groupOrder, expectations: expectationOrder, selectedGroups, selectedExpectations: expectations, ascending });
-  $: filteredRows = filterRowsByTag(sortedRows, activeFilter).filter((r: any) => (!rosterMode || selectedGroups.includes(groupKey(r.group))) && (!rosterMode || expectations.includes(r.isExpected === false ? "unexpected" : "expected")) && rowMatchesSearch(r, search));
+  $: filteredRows = filterRowsByTag(sortedRows, activeFilter).filter((r: any) => selectedCamera.includes(cameraKey(r, cameraBasis)) && (!rosterMode || selectedGroups.includes(groupKey(r.group))) && (!rosterMode || expectations.includes(r.isExpected === false ? "unexpected" : "expected")) && rowMatchesSearch(r, search));
   $: onRows(filteredRows);
   function handleDragEnd(event: any) {
     const visible = sectionOrder.filter((section) => section !== "expectation" || rows.some((row: any) => row.isExpected === false));
-    const next = applyFilterDragEnd({ sections: sectionOrder, groups: groupOrder, expectations: expectationOrder }, event, move as any, visible);
-    sectionOrder = next.sections; groupOrder = next.groups; expectationOrder = next.expectations;
+    const next = applyFilterDragEnd({ sections: sectionOrder, groups: groupOrder, expectations: expectationOrder, cameras: cameraOrder }, event, move as any, visible);
+    sectionOrder = next.sections; groupOrder = next.groups; expectationOrder = next.expectations; cameraOrder = next.cameras || cameraOrder;
   }
-  function reset() { activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedGroups = [...groupNames]; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group"]; search = ""; ascending = true; }
+  function reset() { activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedCamera = ["on", "off", "unknown"]; cameraOrder = ["on", "off", "unknown"]; selectedGroups = [...groupNames]; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group", "camera"]; search = ""; ascending = true; }
 </script>
 
 <div class="result-bar" aria-live="polite"><span class="result-count">{t('当前显示', 'Showing')} <strong>{filteredRows.length}</strong> / {rows.length} {t('人', 'participants')}</span></div>
