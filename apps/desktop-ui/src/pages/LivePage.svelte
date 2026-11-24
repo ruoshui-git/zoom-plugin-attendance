@@ -9,7 +9,7 @@
   import LiveAttendanceView from "./live/LiveAttendanceView.svelte";
   import { currentUsers } from "../lib/api";
   import SortableFilterStack from "../lib/common/SortableFilterStack.svelte";
-  import { statusStyle } from "../lib/status-style";
+  import { statusStyle, compactStatusLabel } from "../lib/status-style";
   import { filterRowsByTag } from "../lib/record-tools";
   import { busyKeys, runBusy } from "../lib/busy";
   import { toast } from "../lib/toast";
@@ -17,13 +17,19 @@
   import { recordTitle } from "../lib/record-title";
   import { captureProof } from "../lib/proof";
   import Tooltip from "../lib/common/Tooltip.svelte";
+  import WindowControls from "../lib/common/WindowControls.svelte";
 
   // currentUsers() replays $recordEvents; tie it to the store so the list stays current.
   const usersFor = (_events: unknown[]) => currentUsers();
   $: liveUsers = usersFor($recordEvents);
+  export let compact = false;
   let primary = "attendance";
   let secondary = "status";
   let activeFilter = "";
+  let actionsOpen = false;
+  let actionMenu: HTMLElement;
+  function onDocumentClick(event: MouseEvent) { if (actionsOpen && !actionMenu?.contains(event.target as Node)) actionsOpen = false; }
+  function onMenuKey(event: KeyboardEvent) { if (event.key === "Escape") actionsOpen = false; }
   const primaryTabs = [
     { id: "attendance", label: t("自动考勤", "Auto Attendance") },
     { id: "manual", label: t("手动考勤", "Manual Attendance") },
@@ -84,7 +90,16 @@
   const proofNote = t("实验性功能，不保证可用：会把你自己的 Zoom 切换到图库视图逐页截图，然后恢复原视图。截图只保存在本机。", "Experimental, not guaranteed to work: switches your own Zoom view to gallery, captures each page, then restores your view. Images stay on this computer.");
 </script>
 
+<svelte:window onclick={onDocumentClick} onkeydown={onMenuKey} />
 {#if $meeting}
+  {#if compact}
+    <section class="mc-bar">
+      <b title={recordTitle({...$meeting, customName: $stateValue.customName}, $meeting.topic || t("未命名会议", "Untitled meeting")).primary}>{recordTitle({...$meeting, customName: $stateValue.customName}, $meeting.topic || t("未命名会议", "Untitled meeting")).primary}</b>
+      <span class="live-status"><i></i>{liveLabel}</span>
+      <div class="mc-actions" bind:this={actionMenu}><button aria-label={t("更多操作", "More actions")} aria-haspopup="menu" aria-expanded={actionsOpen} onclick={() => actionsOpen = !actionsOpen}>⋯</button>{#if actionsOpen}<div class="mc-menu" role="menu"><button disabled={$meeting.status === "ended" || !!$meeting.endedAt || $busyKeys.has("live-new-record")} onclick={() => { actionsOpen = false; newRecord(); }}>{t("开始新记录", "Start new record")}</button><Tooltip text={proofNote}><button disabled={$meeting.status === "ended" || !!$meeting.endedAt || $busyKeys.has("live-proof")} onclick={() => { actionsOpen = false; captureLiveProof(); }}>{t("截图证明", "Capture proof")} <small>{t("实验性", "Experimental")}</small></button></Tooltip></div>{/if}</div>
+      <WindowControls inCompact />
+    </section>
+  {:else}
   <section class="meet-head compact-head">
     <div class="meeting-title"><b title={$meeting.topic || t("未命名会议", "Untitled meeting")}>{recordTitle({...$meeting, customName: $stateValue.customName}, $meeting.topic || t("未命名会议", "Untitled meeting")).primary}</b>{#if recordTitle({...$meeting, customName: $stateValue.customName}, $meeting.topic || t("未命名会议", "Untitled meeting")).secondary}<small>{recordTitle({...$meeting, customName: $stateValue.customName}, $meeting.topic || t("未命名会议", "Untitled meeting")).secondary}</small>{/if}<RecordNameEditor customName={$stateValue.customName || ""} /><span class="meeting-number">#{ $meeting.meetingNumber || "—" }</span><span>{dateTime($meeting.startedAt)}</span></div>
     <div class="head-controls">
@@ -97,15 +112,17 @@
       <details class="overrides"><summary>{t("阈值", "Overrides")}</summary><div class="override-pop"><p>{t("迟到", "Late")}: {$record.record?.lateAfterMinutes ?? profileGuess()?.lateAfterMinutes ?? 10} {t("分钟", "min")} · {t("返回", "Return")}: {$record.record?.returnWindowMinutes ?? profileGuess()?.returnWindowMinutes ?? 8} {t("分钟", "min")}</p><ProfileOverrideForm initialLate={$stateValue.lateAfterMinutesOverride ?? null} initialReturn={$stateValue.returnWindowMinutesOverride ?? null} language={$language} onApply={applyOverrides} /></div></details>
     </div>
   </section>
-  {#if privilege?.current === "none"}<p class="privilege-warning">{t("你目前不是主持人或联合主持人：等候室中的人员和等候时长不会被记录，直到你获得权限。", "You are not host or co-host: people in the waiting room and their waiting time are not recorded until you are.")}</p>{/if}
-  <div class="summary-row"><SortableFilterStack items={liveStatItems} active={activeFilter} onSelect={selectStat} /><div class="mode-switch" aria-label={t("考勤模式", "Attendance mode")}><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'generic'} onclick={() => changeMode('generic')}>{t("普通模式", "Generic")}</button><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'roster'} onclick={() => changeMode('roster')}>{t("花名册", "Roster")}</button></div></div>
-  <PrimaryTabs items={primaryTabs} active={primary} onSelect={pickPrimary} />
+  {/if}
+  {#if privilege?.current === "none"}<p class:mc-warning={compact} class="privilege-warning" title={t("你目前不是主持人或联合主持人：等候室中的人员和等候时长不会被记录，直到你获得权限。", "You are not host or co-host: people in the waiting room and their waiting time are not recorded until you are.")}>{t("你目前不是主持人或联合主持人：等候室中的人员和等候时长不会被记录，直到你获得权限。", "You are not host or co-host: people in the waiting room and their waiting time are not recorded until you are.")}</p>{/if}
+  {#if compact}<div class="mc-summary"><div class="mc-stats">{#each liveStatItems as item}<Tooltip text={item.label}><button aria-label={`${item.label} ${item.count}`} class:active={activeFilter === item.id} onclick={() => selectStat(item.id)}><b style={`color:${item.color}`}>{item.count}</b><span>{compactStatusLabel(item.id, $language)}</span></button></Tooltip>{#if item.id !== liveStatItems[liveStatItems.length - 1]?.id}<span class="dot">·</span>{/if}{/each}</div><div class="mode-switch" aria-label={t("考勤模式", "Attendance mode")}><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'generic'} onclick={() => changeMode('generic')}>{t("普通", "Gen")}</button><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'roster'} onclick={() => changeMode('roster')}>{t("花名册", "Roster")}</button></div></div>{:else}<div class="summary-row"><SortableFilterStack items={liveStatItems} active={activeFilter} onSelect={selectStat} /><div class="mode-switch" aria-label={t("考勤模式", "Attendance mode")}><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'generic'} onclick={() => changeMode('generic')}>{t("普通模式", "Generic")}</button><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'roster'} onclick={() => changeMode('roster')}>{t("花名册", "Roster")}</button></div></div>{/if}
+  <div class:live-compact={compact}><PrimaryTabs items={primaryTabs} active={primary} onSelect={pickPrimary} />
   {#if primary === "attendance"}<SecondaryTabs items={attendanceTabs.map((x) => ({ ...x, label: x.id === "matching" && unmatchedCount ? `${x.label} · ${unmatchedCount}` : x.id === "names" && nameChanges.length ? `${x.label} · ${nameChanges.length}` : x.label }))} active={secondary} onSelect={(id) => { secondary = id; }} />{/if}
   {#if primary === "attendance" && secondary === "matching"}
     <NameMatchingPanel rows={$record.rows || []} decisions={$stateValue.reconciliationDecisions || []} roster={$configs.roster || []} aliases={$configs.aliases || []} nameChanges={nameChanges} language={$language} onDecision={(d) => saveDecision(d)} onRevert={(id) => saveDecision(null, id)} />
   {:else}
-    <LiveAttendanceView view={primary === "attendance" ? secondary : primary} record={$record} state={$stateValue} events={$recordEvents} users={liveUsers} language={$language} configs={$configs} mode={$mode} bind:activeFilter showSummary={false} onModeChange={changeMode} profile={profileGuess()} onCaptureManual={captureManual} onCaptureHands={captureHands} onDecision={(d: any) => saveDecision(d)} onRevert={(id: string) => saveDecision(null, id)} onOverrides={applyOverrides} onSelectProfile={selectProfile} />
+    <LiveAttendanceView compact={compact} view={primary === "attendance" ? secondary : primary} record={$record} state={$stateValue} events={$recordEvents} users={liveUsers} language={$language} configs={$configs} mode={$mode} bind:activeFilter showSummary={false} onModeChange={changeMode} profile={profileGuess()} onCaptureManual={captureManual} onCaptureHands={captureHands} onDecision={(d: any) => saveDecision(d)} onRevert={(id: string) => saveDecision(null, id)} onOverrides={applyOverrides} onSelectProfile={selectProfile} />
   {/if}
+  </div>
 {:else}
   <section class="empty-card"><span>◉</span><h2>{t("尚未加入会议", "No active meeting")}</h2><p>{t("连接后，会议记录会自动显示在这里。", "When you join a meeting, its attendance record will appear here.")}</p></section>
 {/if}
@@ -113,4 +130,6 @@
 <style>
  .privilege-warning{background:#fffbeb;border:1px solid #f3d08a;color:#92400e;border-radius:7px;padding:9px 12px;margin:7px 0;font-size:12px}.summary-row{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:4px 0}.mode-switch{display:flex;flex:none;background:#f4f6fa;border-radius:7px;padding:2px}.mode-switch button{min-height:27px;padding:3px 9px;border:0;background:transparent;font-size:10px}.mode-switch button.chosen{background:white;color:var(--accent);box-shadow:var(--shadow-card)}.compact-head{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px 14px;padding:8px 12px;margin-bottom:8px;min-height:44px;overflow:visible}.meeting-title,.head-controls{display:flex;align-items:center;gap:10px;min-width:0}.meeting-title{flex:1 1 220px;min-width:220px;flex-wrap:wrap}.meeting-title b{font-size:13px;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.meeting-title span{font-size:11px;color:var(--muted);white-space:nowrap}.meeting-number{padding-left:9px;border-left:1px solid var(--line)}.head-controls{flex:1 1 450px;justify-content:flex-end;flex-wrap:wrap}.live-status{display:flex;align-items:center;gap:5px;color:#27835d;font-size:11px;white-space:nowrap}.live-status i{width:7px;height:7px;border-radius:50%;background:#26b47a}.profile{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:10px}.profile select{min-height:30px!important;padding:5px 7px!important;max-width:150px}.overrides{position:relative}.overrides summary{cursor:pointer;list-style:none;border:1px solid var(--line);border-radius:6px;padding:6px 8px;color:var(--muted);font-size:10px}.override-pop{position:absolute;right:0;top:32px;z-index:5;width:min(420px,90vw);background:white;border:1px solid var(--line);box-shadow:0 8px 26px #18223020;border-radius:8px;padding:12px}.override-pop p{font-size:11px;color:var(--muted)}
  .experimental-tag{font-size:9px;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:2px 5px;white-space:nowrap}
+ .mc-bar{height:32px;display:flex;align-items:center;gap:7px;min-width:0;border-bottom:1px solid var(--line)}.mc-bar>b{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.mc-actions{position:relative}.mc-actions>button{width:30px;height:28px;font-size:20px;padding:0}.mc-menu{position:absolute;right:0;top:30px;z-index:20;min-width:150px;padding:4px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow-card);display:grid}.mc-menu>:global(*){width:100%}.mc-menu :global(button){justify-content:flex-start;white-space:nowrap;width:100%;background:transparent;text-align:left;border:0;padding:7px;font-size:11px}.mc-menu small{color:var(--muted)}.mc-summary{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;border-bottom:1px solid var(--line);padding:3px 0}.mc-stats{display:flex;flex-wrap:wrap;align-items:center;min-width:0}.mc-stats button{display:flex;align-items:baseline;gap:3px;min-height:25px;padding:1px 3px;border:0;background:transparent}.mc-stats button.active{box-shadow:inset 0 -2px var(--accent)}.mc-stats b{font-size:15px}.mc-stats span{font-size:11px;color:var(--muted)}.mc-stats .dot{color:var(--muted)}.live-compact :global(.primary-tabs button),.live-compact :global(.secondary-tabs button){padding:5px 9px!important;font-size:12px!important}.mc-warning{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:3px 6px;margin:3px 0;font-size:11px}
 </style>
+
