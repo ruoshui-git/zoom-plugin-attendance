@@ -570,7 +570,7 @@
                 <td>{c.row}</td><td>{c.id}</td><td>{#each fields(c.before) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}</td><td>{#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}</td><td>{importActionLabel(c.action || c.status)}</td><td>
                   {#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}{c.reason || c.notes || ""}
                 </td>
-              </tr>{/each}
+              </tr>{:else}<tr><td colspan="100" class="empty-changes">{t("此文件没有变更", "No changes in this file")}</td></tr>{/each}
           </tbody>
         </table>
       </div>
@@ -697,4 +697,5 @@
   /* Sort headers read as header text, like the other tables (not as bordered buttons). */
   .profile-workspace th button.sort { border: 0; background: transparent; padding: 0; min-height: 0; font: inherit; color: inherit; letter-spacing: inherit; white-space: nowrap; }
   .profile-workspace th button.sort:hover:not(:disabled) { background: transparent; color: var(--accent); }
+  .empty-changes{padding:18px;text-align:center;color:var(--muted);font-size:11px}
 </style>

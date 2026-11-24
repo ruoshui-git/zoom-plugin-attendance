@@ -239,5 +239,33 @@ describe("LiveAttendanceView", () => {
     expect(screen.getByText(/10 minutes after the meeting starts/)).toBeTruthy();
     expect((screen.getAllByRole("spinbutton")[0] as HTMLInputElement).value).toBe("10");
   });
-});
 
+  it("shows loading only while the live record is loading, then 'no participants yet'", () => {
+    const { rerender } = render(LiveAttendanceView, { view: "status", record: { rows: [], summary: {}, loading: true } });
+    expect(screen.getByText("Loading participants…")).toBeTruthy();
+    rerender({ view: "status", record: { rows: [], summary: {} } });
+    expect(screen.queryByText("Loading participants…")).toBeNull();
+    expect(screen.getByText("No participants yet")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Waiting for participant events");
+  });
+
+  it("says the filters hide everyone and resets them from the table", async () => {
+    render(LiveAttendanceView, { view: "status", record: { rows: [{ canonicalName: "Ada Lovelace", currentStatus: "present", tags: ["seen"] }] } });
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "nobody" } });
+    expect(screen.getByText(/No participants match the current filters/)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(screen.getByText("Ada Lovelace")).toBeTruthy();
+    expect(screen.queryByText(/No participants match/)).toBeNull();
+  });
+
+  it("uses Chinese empty-state text", () => {
+    language.set("zh-CN"); uiLanguage.set("zh-CN");
+    render(LiveAttendanceView, { view: "status", language: "zh-CN", record: { rows: [], summary: {} } });
+    expect(screen.getByText("暂无参与者")).toBeTruthy();
+  });
+
+  it("says a manual capture with nobody in it is empty", () => {
+    render(LiveAttendanceView, { view: "manual", state: { manualSnapshots: [{ timestamp: "2026-11-24T10:00:00Z", participants: [] }] } });
+    expect(screen.getByText("No participants in this capture")).toBeTruthy();
+  });
+});

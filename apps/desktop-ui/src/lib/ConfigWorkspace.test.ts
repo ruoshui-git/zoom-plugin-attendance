@@ -125,6 +125,13 @@ describe("configuration import preview component", () => {
     expect(screen.getByText("Edit roster person")).toBeTruthy();
     expect(screen.getByLabelText("Canonical name *")).toBeTruthy();
   });
+
+  it("says the file has no changes instead of showing an empty table", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ revision: 1, value: [], changes: [] }) }));
+    render(ConfigWorkspace, { language: "en", roster: [], aliases: [] });
+    await fireEvent.click(screen.getByText("Import"));
+    await fireEvent.input(screen.getByPlaceholderText("Or paste CSV content here…"), { target: { value: "csv" } });
+    await fireEvent.click(screen.getByText("Preview"));
+    expect(await screen.findByText("No changes in this file")).toBeTruthy();
+  });
 });
-
-

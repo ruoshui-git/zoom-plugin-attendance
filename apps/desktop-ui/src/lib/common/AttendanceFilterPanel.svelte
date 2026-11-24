@@ -51,6 +51,7 @@
   function toggleSection(section: string) { if (section === "group") groupOpen = !groupOpen; else if (section === "camera") cameraOpen = !cameraOpen; else expectationOpen = !expectationOpen; }
   function setAllOpen(open: boolean) { expectationOpen = open; groupOpen = open; cameraOpen = open; }
   function reset() { activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedCamera = ["on", "off", "unknown"]; cameraOrder = ["on", "off", "unknown"]; selectedGroups = [...groupNames]; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group", "camera"]; search = ""; ascending = true; }
+  export function resetFilters() { reset(); }
 </script>
 
 <div class="result-bar" aria-live="polite"><span class="result-count">{t('当前显示', 'Showing')} <strong>{filteredRows.length}</strong> / {rows.length} {t('人', 'participants')}</span></div>
