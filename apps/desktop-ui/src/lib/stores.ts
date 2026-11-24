@@ -28,6 +28,9 @@ export const uiScale = writable<UiScale>(initialUiScale());
 uiScale.subscribe((scale) => {
   try {
     document.documentElement.style.zoom = String(UI_SCALE_ZOOM[scale]);
+    // dnd-kit positions its drag overlay in unzoomed viewport px; style.css cancels the root zoom on it with this.
+    document.documentElement.style.setProperty("--ui-zoom-inverse", String(1 / UI_SCALE_ZOOM[scale]));
+    document.documentElement.style.setProperty("--ui-zoom", String(UI_SCALE_ZOOM[scale]));
     localStorage.setItem("attendflow-desktop.ui-scale", scale);
   } catch {
     // Storage and document may be unavailable in tests or during early startup.

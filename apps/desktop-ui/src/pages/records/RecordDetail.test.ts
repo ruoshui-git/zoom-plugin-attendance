@@ -32,10 +32,10 @@ describe("RecordDetail attendance filters", () => {
     expect(screen.getByText("Ada")).toBeTruthy();
     expect(screen.getByText("Grace")).toBeTruthy();
 
-    await fireEvent.click(Array.from(container.querySelectorAll(".filter-chip")).find((chip) => chip.textContent === "A")!);
+    await fireEvent.click(Array.from(container.querySelectorAll(".filter-chip")).find((chip) => chip.textContent?.replace("⋮⋮", "").trim() === "A")!);
     expect(screen.queryByText("Ada")).toBeNull();
     expect(screen.getByText("Grace")).toBeTruthy();
-    await fireEvent.click(Array.from(container.querySelectorAll(".filter-chip")).find((chip) => chip.textContent === "A")!);
+    await fireEvent.click(Array.from(container.querySelectorAll(".filter-chip")).find((chip) => chip.textContent?.replace("⋮⋮", "").trim() === "A")!);
 
     const late = Array.from(container.querySelectorAll(".filter-stack button")).find((button) => button.textContent?.includes("Late"))!;
     await fireEvent.click(late);
