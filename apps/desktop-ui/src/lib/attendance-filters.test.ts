@@ -19,8 +19,18 @@ describe('attendance filters', () => {
     expect(cameraKey({},'ever')).toBe('unknown');
     expect(cameraKey({cameraOnMinutes:Infinity},'ever')).toBe('unknown');
   });
-  it('ignores camera section for sorting', () => {
-    expect(sortAttendanceRows(rows,{sectionOrder:['camera']})).toEqual(sortAttendanceRows(rows,{sectionOrder:[]}));
+  it('sorts by camera chip order and respects camera section priority', () => {
+    const cameraRows = [
+      { canonicalName: 'On', cameraOnMinutes: 1, group: 'A' },
+      { canonicalName: 'Off', cameraOnMinutes: 0, group: 'B' },
+    ];
+    expect(sortAttendanceRows(cameraRows, { sectionOrder: ['camera'], cameras: ['off','on','unknown'] }).map((r) => r.canonicalName)).toEqual(['Off','On']);
+    const rowsWithConflict = [
+      { canonicalName: 'OnA', cameraOnMinutes: 1, group: 'A' },
+      { canonicalName: 'OffB', cameraOnMinutes: 0, group: 'B' },
+    ];
+    expect(sortAttendanceRows(rowsWithConflict, { sectionOrder: ['camera','group'], cameras: ['off','on','unknown'], groups: ['A','B'] })[0].canonicalName).toBe('OffB');
+    expect(sortAttendanceRows(rowsWithConflict, { sectionOrder: ['group','camera'], cameras: ['off','on','unknown'], groups: ['A','B'] })[0].canonicalName).toBe('OnA');
   });
   it('reorders camera chips', () => {
     const result=applyFilterDragEnd({sections:['camera'],groups:[],expectations:[],cameras:['on','off','unknown']},{source:{type:'filter-camera'}},(items)=>[...items].reverse());
