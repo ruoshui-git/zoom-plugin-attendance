@@ -22,3 +22,9 @@ export function statusLabel(status: string, language: string, compact = false) {
   const style = statusStyle(status);
   return language === 'zh-CN' ? (compact ? style.shortZh : style.zh) : (compact ? style.shortEn : style.en);
 }
+
+export function compactStatusLabel(status: string, language: string) {
+  const labels: Record<string, [string, string]> = { seen: ["到", "Se"], full_present: ["全", "FP"], late: ["迟", "Lt"], returned: ["返", "R"], left_early: ["退", "LE"], missing: ["缺", "A"], absent: ["缺", "A"], ignored: ["忽", "Ig"], total: ["总", "T"], present: ["全", "FP"] };
+  const pair = labels[status] || labels.total;
+  return language.startsWith("zh") ? pair[0] : pair[1];
+}
