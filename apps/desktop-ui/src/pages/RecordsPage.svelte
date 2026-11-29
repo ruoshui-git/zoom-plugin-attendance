@@ -43,7 +43,8 @@
     if (!ended.length) return;
     if (!(await confirmDialog({ title: t('删除考勤记录','Delete Attendance Records'), message: t(`确定删除 ${ended.length} 条会议记录吗？此操作无法撤销。`,`Delete ${ended.length} meeting record(s)? This cannot be undone.`), destructive: true }))) return;
     await runBusy('records-delete', async () => { try {
-      await deleteRecords(ended.map((item) => String(item.instanceId)));
+      const result = await deleteRecords(ended.map((item) => String(item.instanceId)));
+      if (result?.cleanupErrors?.length) toast.warning(t('部分本地文件无法删除，请关闭占用这些文件的程序后重试。','Some local files could not be deleted. Close any program using them and try again.'));
       toast.success(t(`成功删除 ${ended.length} 份考勤记录。${skipped ? ' 已跳过正在进行的会议。' : ''}`, `Successfully deleted ${ended.length} attendance record(s).${skipped ? ' The in-progress meeting was skipped.' : ''}`));
       selectedRecords.set([]); bulkMode = false;
     } catch (error: any) { toast.error(`${t('批量删除失败：', 'Bulk delete failed: ')}${error.message}`); } });

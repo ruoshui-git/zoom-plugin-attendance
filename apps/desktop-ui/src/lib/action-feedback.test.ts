@@ -59,6 +59,22 @@ describe("action feedback (busy states and toasts)", () => {
     expect(toastTexts()).toContain("error:Preview failed: bad bundle");
     expect(toastTexts().some((x) => x.includes("Export failed"))).toBe(false);
   });
+  it("a record cleanup failure shows the local files warning", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      if (String(url).includes("/api/records/delete")) return new Response(JSON.stringify({ deleted: 1, cleanupErrors: [{ instanceId: "m1", message: "locked" }] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    stores.meetings.set([{ instanceId: "m1", topic: "Demo", startedAt: 1, endedAt: 2 }] as any);
+    stores.selectedRecords.set(["m1"]);
+    render(RecordsPage);
+    window.addEventListener("attendflow:confirm", (e: any) => e.detail.resolve(true), { once: true });
+    await fireEvent.click(screen.getByRole("button", { name: "Bulk Select" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete Selected" }));
+    await flush(); await flush(); await flush();
+    expect(toastTexts()).toContain("warning:Some local files could not be deleted. Close any program using them and try again.");
+    stores.meetings.set([] as any); stores.selectedRecords.set([]);
+  });
 
   it("a failed delete in the record panel says Delete failed and re-enables Delete", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("locked", { status: 500 })));

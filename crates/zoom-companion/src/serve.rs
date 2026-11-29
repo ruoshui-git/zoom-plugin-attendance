@@ -3954,18 +3954,21 @@ async fn api_delete_records(
             .into_response();
     }
     let mut deleted = 0;
+    let mut cleanup_errors = Vec::new();
     for id in ids.iter().filter_map(Value::as_str) {
         match a.store.delete_meeting(id) {
             Ok(true) => {
                 deleted += 1;
-                // Proof screenshots belong to the record (R-D.5).
-                let _ = fs::remove_dir_all(proof_dir(&a, id));
+                if let Err(e) = remove_record_files(&a, id) {
+                    log::warn!("failed to clean local files for {id}: {e}");
+                    cleanup_errors.push(json!({"instanceId":id,"message":e.to_string()}));
+                }
             }
             Ok(false) => {}
             Err(e) => return api_error(e),
         }
     }
-    Json(json!({"deleted":deleted})).into_response()
+    Json(json!({"deleted":deleted,"cleanupErrors":cleanup_errors})).into_response()
 }
 async fn api_export_backup(State(a): State<App>, headers: HeaderMap) -> Response {
     if let Some(r) = api_origin(&a, &headers) {
@@ -4033,8 +4036,14 @@ async fn api_restore_backup(
                 .into_response()
         }
     };
+    let old_ids = a.store.meetings().unwrap_or_default().into_iter().map(|m|m.instance_id).collect::<Vec<_>>();
     if let Err(e) = a.store.replace_all(&docs, &records, now()) {
         return api_error(e);
+    }
+    let retained = records.iter().filter_map(|r|r["meeting"]["instanceId"].as_str()).collect::<std::collections::HashSet<_>>();
+    let mut cleanup_errors = Vec::new();
+    for id in old_ids.iter().filter(|id| !retained.contains(id.as_str())) {
+        if let Err(e) = remove_record_files(&a,id) { log::warn!("failed to clean local files for {id}: {e}"); cleanup_errors.push(json!({"instanceId":id,"message":e.to_string()})); }
     }
     let _ = a.tx.send(json!({"type":"state_updated"}));
     for record in &records {
@@ -4042,7 +4051,7 @@ async fn api_restore_backup(
             emit_record_updated(&a, id);
         }
     }
-    Json(json!({"records":records.len(),"roster":docs[0].1.as_array().map_or(0, Vec::len),"aliases":docs[1].1.as_array().map_or(0, Vec::len),"profiles":docs[2].1.as_array().map_or(0, Vec::len)})).into_response()
+    Json(json!({"records":records.len(),"roster":docs[0].1.as_array().map_or(0, Vec::len),"aliases":docs[1].1.as_array().map_or(0, Vec::len),"profiles":docs[2].1.as_array().map_or(0, Vec::len),"cleanupErrors":cleanup_errors})).into_response()
 }
 fn backup_counts(value: &Value) -> Value {
     json!({"records":value["records"].as_array().or_else(||value["sessions"].as_array()).map_or(0, Vec::len),"roster":value["rosterPeople"].as_array().map_or(0, Vec::len),"aliases":value["aliasMappings"].as_array().map_or(0, Vec::len),"profiles":value["attendanceProfiles"].as_array().map_or(0, Vec::len)})
@@ -4154,8 +4163,12 @@ async fn api_clear_local_data(State(a): State<App>, headers: HeaderMap) -> Respo
     let profile = json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true});
     match a.store.clear_all_with_counts(&profile, now()) {
         Ok((records, roster, aliases, profiles)) => {
+            let mut cleanup_errors = Vec::new();
+            cleanup_jsonl_files(&a, &mut cleanup_errors);
+            let captures = a.log_dir.parent().unwrap_or(&a.log_dir).join("captures");
+            if let Err(e) = fs::remove_dir_all(&captures) { if e.kind()!=std::io::ErrorKind::NotFound { log::warn!("failed to clean captures folder: {e}"); cleanup_errors.push(json!({"instanceId":"captures","message":e.to_string()})); } }
             let _ = a.tx.send(json!({"type":"state_updated"}));
-            Json(json!({"records":records,"roster":roster,"aliases":aliases,"profiles":profiles}))
+            Json(json!({"records":records,"roster":roster,"aliases":aliases,"profiles":profiles,"cleanupErrors":cleanup_errors}))
                 .into_response()
         }
         Err(e) => api_error(e),
@@ -4427,6 +4440,18 @@ fn proof_dir(a: &App, instance_id: &str) -> PathBuf {
     let base = a.log_dir.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| a.log_dir.clone());
     let clean: String = instance_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     base.join("captures").join(clean)
+}
+
+fn remove_record_files(a: &App, id: &str) -> std::io::Result<()> {
+    let log = a.log_dir.join(format!("{id}.jsonl"));
+    if let Err(e) = fs::remove_file(log) { if e.kind()!=std::io::ErrorKind::NotFound { return Err(e); } }
+    if let Err(e) = fs::remove_dir_all(proof_dir(a,id)) { if e.kind()!=std::io::ErrorKind::NotFound { return Err(e); } }
+    Ok(())
+}
+
+fn cleanup_jsonl_files(a: &App, errors: &mut Vec<Value>) {
+    let entries = match fs::read_dir(&a.log_dir) { Ok(v)=>v, Err(e)=> { if e.kind()!=std::io::ErrorKind::NotFound { log::warn!("failed to read log directory: {e}"); errors.push(json!({"instanceId":"logs","message":e.to_string()})); } return; } };
+    for entry in entries.flatten() { let p=entry.path(); if p.extension().is_some_and(|x|x=="jsonl") { if let Err(e)=fs::remove_file(&p) { log::warn!("failed to remove {}: {e}",p.display()); errors.push(json!({"instanceId":p.file_stem().and_then(|x|x.to_str()).unwrap_or("log"),"message":e.to_string()})); } } }
 }
 
 /// Only names written by the capture run (`page-NN-<ms>.png`) can be served.
@@ -4905,6 +4930,116 @@ async fn full_backup_round_trip_keeps_meeting_state() {
         .unwrap();
     assert_eq!(api.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
     assert_eq!(store.get_state("m1").unwrap().1, saved);
+}
+#[cfg(test)]
+fn deletion_test_app(tag: &str) -> (App, PathBuf) {
+    let root = std::env::temp_dir().join(format!("zc-delete-{tag}-{}", now()));
+    let log_dir = root.join("meetings");
+    fs::create_dir_all(&log_dir).unwrap();
+    let store = Arc::new(Store::open(root.join("data.db")).unwrap());
+    let (tx, _) = broadcast::channel(8);
+    let app = App {
+        proof: Default::default(),
+        tx,
+        tracker: Arc::new(Mutex::new(Tracker::default())),
+        session: Arc::new(Mutex::new(None)),
+        shutdown: Arc::new(AtomicBool::new(false)),
+        port: 47812,
+        allowed: vec![],
+        ui: None,
+        log_dir: log_dir.clone(),
+        store,
+        provider: Arc::new(StubRecordProvider),
+        record_updates: Arc::new(Mutex::new(Default::default())),
+        link: Default::default(),
+    };
+    (app, log_dir)
+}
+/// Writes an ended meeting's JSONL log plus a proof screenshot and imports it, like a
+/// meeting recorded by the live path.
+#[cfg(test)]
+fn seed_logged_meeting(app: &App, log_dir: &std::path::Path, id: &str) {
+    let log = log_dir.join(format!("{id}.jsonl"));
+    let text = format!(
+        "{{\"type\":\"event\",\"seq\":1,\"at\":100,\"instanceId\":\"{id}\",\"kind\":\"instance_started\",\"meeting\":{{\"instanceId\":\"{id}\",\"meetingNumber\":\"1\",\"topic\":\"Class\",\"startedAt\":100,\"isHost\":false}}}}\n{{\"type\":\"event\",\"seq\":2,\"at\":200,\"instanceId\":\"{id}\",\"kind\":\"instance_ended\",\"reason\":\"ended\"}}\n"
+    );
+    fs::write(&log, text).unwrap();
+    app.store.import_jsonl(&log).unwrap();
+    let proof = proof_dir(app, id);
+    fs::create_dir_all(&proof).unwrap();
+    fs::write(proof.join("page-01-1.png"), b"png").unwrap();
+    assert!(app.store.meeting(id).unwrap().is_some());
+}
+#[cfg(test)]
+async fn call_json(api: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let res = api.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+#[tokio::test]
+async fn deleting_a_record_removes_its_log_and_screenshots_for_good() {
+    let (app, log_dir) = deletion_test_app("one");
+    seed_logged_meeting(&app, &log_dir, "gone-1");
+    seed_logged_meeting(&app, &log_dir, "kept-1");
+    let api = Router::new().route("/api/records/delete", post(api_delete_records)).with_state(app.clone());
+    let (status, body) = call_json(&api, "POST", "/api/records/delete", json!({"instanceIds":["gone-1"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["deleted"], 1);
+    assert_eq!(body["cleanupErrors"], json!([]));
+    assert!(!log_dir.join("gone-1.jsonl").exists());
+    assert!(!proof_dir(&app, "gone-1").exists());
+    assert!(log_dir.join("kept-1.jsonl").exists());
+    assert!(proof_dir(&app, "kept-1").exists());
+    // A restart replays the remaining logs; the deleted record must not come back.
+    import_logs(&app, &log_dir);
+    assert!(app.store.meeting("gone-1").unwrap().is_none());
+    assert!(app.store.meeting("kept-1").unwrap().is_some());
+}
+#[tokio::test]
+async fn clear_local_data_removes_all_logs_and_screenshots_for_good() {
+    let (app, log_dir) = deletion_test_app("all");
+    seed_logged_meeting(&app, &log_dir, "a-1");
+    seed_logged_meeting(&app, &log_dir, "b-1");
+    let captures = log_dir.parent().unwrap().join("captures");
+    assert!(captures.exists());
+    let api = Router::new().route("/api/local-data", axum::routing::delete(api_clear_local_data)).with_state(app.clone());
+    let (status, body) = call_json(&api, "DELETE", "/api/local-data", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["records"], 2);
+    assert_eq!(body["cleanupErrors"], json!([]));
+    assert!(!log_dir.join("a-1.jsonl").exists() && !log_dir.join("b-1.jsonl").exists());
+    assert!(!captures.exists());
+    import_logs(&app, &log_dir);
+    assert!(app.store.meetings().unwrap().is_empty());
+}
+#[tokio::test]
+async fn restoring_a_backup_removes_files_of_records_it_replaces() {
+    let (app, log_dir) = deletion_test_app("restore");
+    seed_logged_meeting(&app, &log_dir, "kept-2");
+    let api = Router::new()
+        .route("/api/backup", get(api_export_backup).post(api_restore_backup))
+        .with_state(app.clone());
+    let (status, backup) = call_json(&api, "GET", "/api/backup", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    seed_logged_meeting(&app, &log_dir, "dropped-2");
+    let (status, body) = call_json(&api, "POST", "/api/backup", backup).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleanupErrors"], json!([]));
+    assert!(!log_dir.join("dropped-2.jsonl").exists());
+    assert!(!proof_dir(&app, "dropped-2").exists());
+    assert!(log_dir.join("kept-2.jsonl").exists(), "logs of records in the backup stay");
+    import_logs(&app, &log_dir);
+    assert!(app.store.meeting("dropped-2").unwrap().is_none());
+    assert!(app.store.meeting("kept-2").unwrap().is_some());
 }
 #[tokio::test]
 async fn backup_import_revision_conflict_and_state_notification() {
