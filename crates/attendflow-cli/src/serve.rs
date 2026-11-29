@@ -618,7 +618,7 @@ async fn root(State(a): State<App>, uri: Uri) -> Response {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    Html(format!("<!doctype html><meta charset=utf-8><title>zoom-companion</title><h1>zoom-companion</h1><pre id=s>{}</pre><script>let s=document.querySelector('#s');let w=new WebSocket('ws://127.0.0.1:{}/bridge');w.onopen=()=>w.send(JSON.stringify({{type:'subscribe'}}));w.onmessage=e=>s.textContent+='\\n'+e.data</script>",s,a.port)).into_response()
+    Html(format!("<!doctype html><meta charset=utf-8><title>AttendFlow Desktop</title><h1>AttendFlow Desktop</h1><pre id=s>{}</pre><script>let s=document.querySelector('#s');let w=new WebSocket('ws://127.0.0.1:{}/bridge');w.onopen=()=>w.send(JSON.stringify({{type:'subscribe'}}));w.onmessage=e=>s.textContent+='\\n'+e.data</script>",s,a.port)).into_response()
 }
 async fn ws(State(a): State<App>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
     let o = headers.get("origin").and_then(|v| v.to_str().ok());
@@ -740,7 +740,7 @@ pub fn run(
     rt.block_on(async move {
         let (tx, _) = broadcast::channel(1024);
         let data_dir = if fake {
-            std::env::temp_dir().join(format!("zoom-companion-fake-{}", std::process::id()))
+            std::env::temp_dir().join(format!("attendflow-fake-{}", std::process::id()))
         } else {
             std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)

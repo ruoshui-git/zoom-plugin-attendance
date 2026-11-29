@@ -1,6 +1,6 @@
 //! Per-user encrypted token storage using Windows DPAPI (CryptProtectData).
 //!
-//! File: `%LOCALAPPDATA%\zoom-companion\tokens.dpapi`. Only the same Windows
+//! File: `%LOCALAPPDATA%\AttendFlowDesktop\tokens.dpapi`. Only the same Windows
 //! user on the same machine can decrypt it. Nothing is stored in plaintext and
 //! nothing is stored inside the repository.
 

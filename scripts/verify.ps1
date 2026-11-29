@@ -8,7 +8,7 @@
   3 official SDK present      8 unit tests + selftest
   4 PSDKTest built            9 (this script itself = fresh-session scripts)
   5 Rust workspace builds    10 repo hygiene: no SDK binaries / credentials tracked
-  -Connect additionally runs `zoom-companion connect` (needs sign-in + Zoom Workplace).
+  -Connect additionally runs `attendflow-cli connect` (needs sign-in + Zoom Workplace).
 #>
 [CmdletBinding()]
 param([switch]$BuildDemo, [switch]$Connect)
@@ -65,7 +65,7 @@ int main(){ CString s(L"ok"); return s.GetLength() == 2 ? 0 : 1; }'
         'built (real-SDK adapter, delay-loaded zToolSuiteIPCProxy.dll)'
     }
     Step '7 SDK DLL load' {
-        $o = & .\target\debug\zoom-companion.exe doctor 2>&1 | Select-String 'SDK DLL load|SDK linked|SDK runtime beside'
+        $o = & .\target\debug\attendflow-cli.exe doctor 2>&1 | Select-String 'SDK DLL load|SDK linked|SDK runtime beside'
         if (($o | Where-Object { $_ -match '\[ ok \]' }).Count -lt 3) { throw ($o -join '; ') }
         'doctor: SDK linked, runtime beside exe, DLL loaded'
     }
@@ -73,7 +73,7 @@ int main(){ CString s(L"ok"); return s.GetLength() == 2 ? 0 : 1; }'
         $o = cargo test --workspace 2>&1
         if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
         $n = ($o | Select-String 'test result: ok. (\d+) passed' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
-        cargo run -q -p zoom-companion -- selftest | Out-Null
+        cargo run -q -p attendflow-cli -- selftest | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'selftest failed' }
         "$n tests passed; selftest passed"
     }
@@ -89,7 +89,7 @@ int main(){ CString s(L"ok"); return s.GetLength() == 2 ? 0 : 1; }'
     }
     if ($Connect) {
         Step 'IPC connect' {
-            $o = & .\target\debug\zoom-companion.exe connect --seconds 5 2>&1
+            $o = & .\target\debug\attendflow-cli.exe connect --seconds 5 2>&1
             if ($LASTEXITCODE -ne 0) { throw (($o | Select-Object -Last 5) -join '; ') }
             ($o | Select-String 'CONNECTED|GetMeetingStatus') -join '; '
         }

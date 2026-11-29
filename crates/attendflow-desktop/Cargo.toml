@@ -1,6 +1,6 @@
 [package]
 name = "attendflow-desktop"
-description = "Windowless launcher for AttendFlow Desktop (starts `zoom-companion app` without a console)"
+description = "Windowless launcher for AttendFlow Desktop (starts `attendflow-cli app` without a console)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

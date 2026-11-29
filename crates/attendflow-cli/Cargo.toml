@@ -1,6 +1,6 @@
 [package]
-name = "zoom-companion"
-description = "Native Windows companion for Zoom Workplace via the Zoom Plugin SDK (development baseline)"
+name = "attendflow-cli"
+description = "AttendFlow Desktop engine (app window, local server, Zoom Plugin SDK session) and developer CLI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "zoom-companion"
+name = "attendflow-cli"
 path = "src/main.rs"
 
 [dependencies]

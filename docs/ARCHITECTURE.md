@@ -12,7 +12,7 @@
 ## Layers
 
 ```text
-crates/zoom-companion   business logic / CLI / future UI (no unsafe FFI)
+crates/attendflow-cli   business logic / CLI / future UI (no unsafe FFI)
 crates/zoom-bridge
   src/lib.rs, session.rs   safe API: Session::start/participants/meeting_info/...
   src/events.rs            owned Event/Participant types; callback trampolines

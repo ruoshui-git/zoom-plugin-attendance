@@ -1,4 +1,4 @@
-// Source snapshot: AttendFlow 405abd5 (2026-11-17). Adapted for zoom-companion desktop UI.
+// Source snapshot: AttendFlow 405abd5 (2026-11-17). Adapted for the AttendFlow Desktop UI.
 import type { MeetingEventType } from './models';
 
 /**

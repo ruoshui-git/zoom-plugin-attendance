@@ -7,11 +7,11 @@ include!("../../packaging/winres.rs");
 
 fn main() {
     println!("cargo:rerun-if-env-changed=DEP_ZC_BRIDGE_SDK_DLL");
-    println!("cargo:rerun-if-env-changed=ZOOM_COMPANION_BUILTIN_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=ATTENDFLOW_BUILTIN_CLIENT_ID");
     if let Ok(dll) = std::env::var("DEP_ZC_BRIDGE_SDK_DLL") {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
         // The unit-test build of the bin may not reference SDK imports.
         println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
     }
-    embed_app_resources("AttendFlow Desktop (companion)", "zoom-companion.exe");
+    embed_app_resources("AttendFlow Desktop", "attendflow-cli.exe");
 }

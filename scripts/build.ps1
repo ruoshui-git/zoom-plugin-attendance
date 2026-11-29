@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Builds the Rust workspace (debug by default) and copies the complete SDK
-  runtime (bin\*) next to target\<profile>\zoom-companion.exe.
+  runtime (bin\*) next to target\<profile>\attendflow-cli.exe.
   Verified: the SDK only delivers auth/IPC callbacks when its runtime set sits
   beside the executable.
 #>

@@ -49,8 +49,8 @@ Companion documents:
 ```powershell
 .\scripts\package.ps1 -Msix        # production public client ID is the default
 ```
-1. Rename `%APPDATA%\zoom-companion\config.toml` while testing: its dev `client_id`
-   **overrides** the built-in ID (`dist\AttendFlowDesktop\zoom-companion.exe config show`
+1. Rename `%APPDATA%\AttendFlowDesktop\config.toml` while testing: its dev `client_id`
+   **overrides** the built-in ID (`dist\AttendFlowDesktop\attendflow-cli.exe config show`
    prints the ID in effect). Rename it back afterwards for development.
 2. Make sure Zoom Workplace is running and signed in with your account.
 3. Zip build: run `dist\AttendFlowDesktop\AttendFlowDesktop.exe`, Sign in with Zoom, join a

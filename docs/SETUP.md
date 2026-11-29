@@ -53,9 +53,9 @@ Package layout (7.2.0.3001): `arm64/ x64/ x86/` each with `export_h/ lib/ bin/`
 - App type: General app, user-managed.
 - Scope: `plugin_sdk:read:connection_meta`.
 - Redirect URL **and** OAuth allow list: `http://127.0.0.1:47811/callback`
-  (must match `redirect_uri` in `%APPDATA%\zoom-companion\config.toml` exactly).
+  (must match `redirect_uri` in `%APPDATA%\AttendFlowDesktop\config.toml` exactly).
 - **Use Public Client OAuth** enabled (App Credentials). Use the **public client ID** (not the confidential Client ID) in `config init --client-id`; loopback redirects are only delivered to the public client. Zoom ignores the port of loopback redirects for public clients, so each login binds a fresh ephemeral port (with the confidential Client ID the port is checked and sign-in fails with "Invalid redirect ... (4,700)"). Put `http://127.0.0.1:47811/callback` in the **PKCE OAuth Redirect URL** field. The plain "OAuth redirect URL" field rejects loopback; the app never uses it, but on the Production tab it is required: enter `https://www.attendflow.org/desktop` (also add it to the allow list). No client secret is needed. If the app can't be a public
-  client, `ZOOM_COMPANION_CLIENT_SECRET` can be set **in the shell for local dev only**
+  client, `ATTENDFLOW_CLIENT_SECRET` can be set **in the shell for local dev only**
   (never stored or committed); the token request then uses HTTP Basic auth.
 
 ## Building the official sample

@@ -24,7 +24,7 @@ reconnect/meeting-change handling) and close the unverified items listed there.
 - Companion: resume after restart (incl. quiet meetings via 30 s heartbeat), never resume
   an ended meeting, stale records closed, every config write validated against engine
   types (422 instead of breaking all records).
-- UI (WebView2 `zoom-companion app` / browser `serve`): Live (generic/roster, profile
+- UI (WebView2 `attendflow-cli app` / browser `serve`): Live (generic/roster, profile
   selector + late/return overrides), Name Matching panel (match/guest/split/keep/revert
   with atomic alias side effects), Records table + tabbed record detail (overview,
   attendance, name matching, settings, name changes, entry/exit, raise hand, manual
@@ -62,7 +62,7 @@ Nothing else (no second VS, no v142, no vcpkg, no extra CMake).
 ## 2. What builds
 
 - Official `PSDKTest.sln` Release|x64 with toolset override v143 → `vendor\...\x64\bin\PSDKTest.exe`.
-- Rust workspace: `zoom-companion` (CLI), `zoom-bridge` (C ABI + C++ adapter linked to the real SDK, delay-loaded), `zoom-auth` (PKCE/loopback/DPAPI).
+- Rust workspace: `attendflow-cli` (engine + CLI), `zoom-bridge` (C ABI + C++ adapter linked to the real SDK, delay-loaded), `zoom-auth` (PKCE/loopback/DPAPI).
 
 ## 3. What was experimentally verified (not just compiled)
 
@@ -131,7 +131,7 @@ cd C:\Users\Ruoshui\code\zoom-plugin-attendance
 .\scripts\run.ps1 connect --seconds 20         # auth + IPC check (Zoom Workplace running)
 .\scripts\run.ps1 participants --watch 60      # ONLY in a test meeting
 pwsh -NoProfile -File .\scripts\verify.ps1 -Connect -BuildDemo
-.\scripts\package.ps1                          # dist\zoom-companion\ (exe + bin)
+.\scripts\package.ps1                          # dist\AttendFlowDesktop\ (exe + bin)
 ```
 
 ## 9. Local companion server
@@ -150,7 +150,7 @@ $env:ZOOM_PLUGIN_SDK_DIR = 'C:\path\to\zoom-plugin-sdk-windows-7.2.0.3001\x64'
 Default HTTP/WebSocket endpoint is `127.0.0.1:47812` and `/bridge`. With
 no `--ui`, the root serves a live status page. `Ctrl+C` flushes the meeting
 JSONL and shuts down the SDK session. Per-instance logs and `current.json`
-are written to `%LOCALAPPDATA%\zoom-companion\meetings\`; a matching meeting
+are written to `%LOCALAPPDATA%\AttendFlowDesktop\meetings\`; a matching meeting
 can resume for 15 minutes after a process restart.
 
 ### AttendFlow Desktop
@@ -158,16 +158,16 @@ can resume for 15 minutes after a process restart.
 `scripts\build.ps1` runs `pnpm install --frozen-lockfile` and builds
 `apps\desktop-ui`, then copies it into `target\debug\ui` (or `target\release\ui`).
 `scripts\package.ps1` includes `ui\` beside the release executable. Run
-`zoom-companion app` to open the native **AttendFlow Desktop** WebView2 window;
-closing the window exits. Use `zoom-companion serve --fake --ui apps\desktop-ui\dist`
+`attendflow-cli app` to open the native **AttendFlow Desktop** WebView2 window;
+closing the window exits. Use `attendflow-cli serve --fake --ui apps\desktop-ui\dist`
 for UI/API work that must not initialize the SDK. `pnpm dev` proxies `/api` and
 `/bridge` to `127.0.0.1:47812`; run the server with
 `--allow-origin http://localhost:5173` for that development origin.
 The fake mode seeds a two-person demo meeting in a process-specific temp folder and
 does not touch the normal application database or start an SDK session.
 
-SQLite data lives at `%LOCALAPPDATA%\zoom-companion\data.db`; the existing
-`%LOCALAPPDATA%\zoom-companion\meetings\*.jsonl` files remain the append-only
+SQLite data lives at `%LOCALAPPDATA%\AttendFlowDesktop\data.db`; the existing
+`%LOCALAPPDATA%\AttendFlowDesktop\meetings\*.jsonl` files remain the append-only
 event backup and are imported idempotently when the server starts. Config docs
 and meeting states are revisioned. The desktop record endpoint now uses
 `EngineRecordProvider` backed by `crates\attend-engine`; the stub remains available
@@ -184,7 +184,7 @@ before building in a worktree where the ignored SDK is unavailable.
 ```powershell
 $env:ZOOM_PLUGIN_SDK_DIR = 'C:\path\to\zoom-plugin-sdk-windows-7.2.0.3001\x64'
 .\scripts\build.ps1
-.\scripts\run.ps1 lab                         # interactive; default log under %LOCALAPPDATA%\zoom-companion\lab
+.\scripts\run.ps1 lab                         # interactive; default log under %LOCALAPPDATA%\AttendFlowDesktop\lab
 .\scripts\run.ps1 lab --log .\attendee.jsonl # choose log
 .\scripts\run.ps1 lab --script .\experiment.txt
 .\scripts\run.ps1 lab --exec 'status; list; poll 5; sleep 30; poll 0; quit'
@@ -197,7 +197,7 @@ operations, `admit <id>`, `admitall`, `wr [on|off]`, `unread`, `leave`, `end`,
 and polls continue), `help`, and `quit`. Poll output records added, removed, and renamed
 user IDs with the full current snapshot.
 
-Debugging: VS Code launch configs "zoom-companion connect/doctor (MSVC debugger)"
+Debugging: VS Code launch configs "attendflow-cli connect/doctor (MSVC debugger)"
 (`cppvsdbg`), `RUST_LOG=debug`. Adapter source: `crates/zoom-bridge/native/zc_sdk.cpp`
 (add new SDK calls there + `zc_bridge.h` + `src/ffi.rs` + a `Session` command).
 

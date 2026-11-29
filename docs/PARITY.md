@@ -46,7 +46,7 @@ Source: AttendFlow `main` @ 405abd5 (inventory 2026-11-17). Phase column: P1 / P
 ## Parity run status (2026-11-17)
 
 Desktop record detail and live activity tabs were added on 2026-11-17. Record
-exports are served from Rust (`zoom-companion/src/record_export.rs`): version-3
+exports are served from Rust (`attendflow-cli/src/record_export.rs`): version-3
 session bundle, localized summary CSV with trailing waiting-room minutes, and
 manual-record CSV. CSV output includes UTF-8 BOM, AttendFlow column order, and
 score/group/name ordering. Export writes `exportedAt` and clears `needsExport` in
@@ -222,7 +222,7 @@ Tick items off here as they land.
 - SQLite storage that survives browser resets; append-only JSONL logs as backup.
 - Import of AttendFlow backups and session bundles (migration path).
 - In-app Zoom sign-in/sign-out with token revocation; Zoom connection banner.
-- Native window (WebView2); browser access via `zoom-companion serve`.
+- Native window (WebView2); browser access via `attendflow-cli serve`.
 - Always-on-top pin and a compact live window; window mode, size, position and pin are remembered. The compact window (default 420×680) mirrors AttendFlow's Meeting Client: thin title bar with a ⋯ actions menu, underline tabs, summary strip with one-character status initials (到 全 迟 返 退 缺 忽 总 / Se FP Lt R LE A Ig T), and the full live tabs with initial-letter status badges.
 - Camera filter chip section (live: camera on/off now; records: ever turned on / never on); filters only, never changes status or sort order.
 - Hand log closes raises when a participant leaves with a hand up, and lowers from the participant

@@ -53,7 +53,7 @@ struct ErrorResponse {
 /// never stored, never committed. Needed only if the Marketplace app is not
 /// configured as a public PKCE client.
 pub(crate) fn dev_client_secret() -> Option<Secret> {
-    std::env::var("ZOOM_COMPANION_CLIENT_SECRET").ok().filter(|s| !s.is_empty()).map(Secret::new)
+    std::env::var("ATTENDFLOW_CLIENT_SECRET").ok().filter(|s| !s.is_empty()).map(Secret::new)
 }
 
 /// POSTs a form to a Zoom OAuth endpoint as this client (public: `client_id` in the

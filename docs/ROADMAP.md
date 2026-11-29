@@ -30,7 +30,7 @@ Ground rules for everything below:
   mirror AttendFlow, `../zoom-tracker/src/styles` + its design demo page) and the existing common
   components (`StatusBadge`, `DataTable`, `Toast`, `Tooltip`, `ToggleSwitch`, …). No new look.
 - **Works as a non-host** unless stated. Everything in section A was observed for non-hosts in a
-  real meeting (`%LOCALAPPDATA%\zoom-companion\meetings\pz-84552879566-*.jsonl`, 55 min, 18 people).
+  real meeting (`%LOCALAPPDATA%\AttendFlowDesktop\meetings\pz-84552879566-*.jsonl`, 55 min, 18 people).
 
 Status legend: **Ready** = data/API confirmed, just build it · **Needs decision** · **Blocked**.
 
@@ -313,7 +313,7 @@ emits `all_hands_lowered` from `OnAllHandsLowered`; engine (`engine.rs`, `kind =
 | R-D.2 | "Capture attendance proof" action in the live view: remember the current view type, switch to gallery, capture page 1, step pages until a page repeats or a page cap (e.g. 20) is reached, then restore the original view. Never touches other participants. |
 | R-D.3 | Capture the Zoom meeting window with Windows Graphics Capture (works when partly covered; fails when minimized → clear error). Find the meeting window robustly (verify class/title on the owner's machine; Workplace UI is Spanish). |
 | R-D.4 | Tile-load wait per page: capture every ~0.5 s; accept when two consecutive frames are nearly identical **and** the count of near-black tile regions has stopped decreasing; time out at ~10 s and keep the last frame. |
-| R-D.5 | Store per page: PNG, timestamp, wait time, near-black tile estimate, and the SDK participant list with `videoOn` at that moment. Files under `%LOCALAPPDATA%\zoom-companion\captures\<instanceId>\`, referenced from meeting state; deleted with the record. |
+| R-D.5 | Store per page: PNG, timestamp, wait time, near-black tile estimate, and the SDK participant list with `videoOn` at that moment. Files under `%LOCALAPPDATA%\AttendFlowDesktop\captures\<instanceId>\`, referenced from meeting state; deleted with the record. |
 | R-D.6 | Record detail: "Proof" tab with thumbnails, time, page n/N and the participant list; open full size. |
 | R-D.7 | UI labels the feature **experimental / not guaranteed to work** (zh + en) next to the button and in the Proof tab, and shows any failure as a toast with the reason. |
 | R-D.8 | No agent live test (owner decision); unit-test the pure parts (frame comparison, black-tile counting, page-repeat detection) with fixture images. |

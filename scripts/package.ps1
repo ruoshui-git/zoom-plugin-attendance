@@ -4,7 +4,7 @@
 .DESCRIPTION
   Produces, under dist\ (git-ignored):
     AttendFlowDesktop\                     self-contained folder: AttendFlowDesktop.exe (launcher),
-                                           zoom-companion.exe, ui\, and the COMPLETE SDK bin\ set
+                                           attendflow-cli.exe, ui\, and the COMPLETE SDK bin\ set
                                            beside the exe (official requirement)
     AttendFlowDesktop-<ver>-x64.zip        portable zip of that folder (beta testers)
     AttendFlowDesktop-<ver>-x64.msix       with -Msix: unsigned MSIX for the Microsoft Store
@@ -48,14 +48,14 @@ if ($cargoToml -notmatch '(?m)^version\s*=\s*"(\d+)\.(\d+)\.(\d+)"') { throw 'wo
 $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
 $msixVersion = "$version.0"   # Store requires the 4th part to be 0
 
-# option_env! in crates/zoom-companion/src/config.rs reads this at compile time;
+# option_env! in crates/attendflow-cli/src/config.rs reads this at compile time;
 # cargo rebuilds when it changes.
-$prevClientId = $env:ZOOM_COMPANION_BUILTIN_CLIENT_ID
-$env:ZOOM_COMPANION_BUILTIN_CLIENT_ID = $ClientId
+$prevClientId = $env:ATTENDFLOW_BUILTIN_CLIENT_ID
+$env:ATTENDFLOW_BUILTIN_CLIENT_ID = $ClientId
 try {
     & "$PSScriptRoot\build.ps1" -Release
 } finally {
-    $env:ZOOM_COMPANION_BUILTIN_CLIENT_ID = $prevClientId
+    $env:ATTENDFLOW_BUILTIN_CLIENT_ID = $prevClientId
 }
 
 $dist = Join-Path $script:RepoRoot 'dist'
@@ -64,7 +64,7 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item (Join-Path $sdk 'bin\*') $out -Recurse -Exclude 'PSDKTest.*'
 $rel = Join-Path $script:RepoRoot 'target\release'
-Copy-Item (Join-Path $rel 'zoom-companion.exe') $out
+Copy-Item (Join-Path $rel 'attendflow-cli.exe') $out
 Copy-Item (Join-Path $rel 'AttendFlowDesktop.exe') $out
 Copy-Item (Join-Path $rel 'ui') (Join-Path $out 'ui') -Recurse
 Write-Host "Packaged folder: $out"

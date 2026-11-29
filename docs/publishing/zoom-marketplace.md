@@ -148,14 +148,14 @@ Upload them in this order. The `@2x` copies (2400 x 1560) are for the Microsoft 
 
 ## 3. Technical design and security (build flow > Technical Design / security questions)
 
-**Architecture.** A single Windows process (`zoom-companion.exe`, Rust) plus a launcher.
+**Architecture.** A single Windows process (`attendflow-cli.exe`, Rust) plus a launcher.
 It loads Zoom's official Plugin SDK (`zToolSuiteIPCProxy.dll`, Authenticode-signed by
 Zoom) and connects over local IPC to the Zoom Workplace client on the same computer. A
 local HTTP/WebSocket server bound to `127.0.0.1` serves the bundled UI to an embedded
 WebView2 window. There is no backend, database server or cloud component.
 
 **Data flow.** Zoom Workplace -> Plugin SDK IPC -> attendance engine -> local SQLite
-database (`%LOCALAPPDATA%\zoom-companion\data.db`) -> UI on 127.0.0.1. The only outbound
+database (`%LOCALAPPDATA%\AttendFlowDesktop\data.db`) -> UI on 127.0.0.1. The only outbound
 network traffic is to `https://zoom.us/oauth/{authorize,token,revoke}`.
 
 **Data collected.** Meeting number and topic; participants' display names, Zoom user
@@ -183,7 +183,7 @@ is handled by Zoom's SDK. The local UI server listens on the loopback interface 
 require the app's own Origin; one instance per user (second instance cannot bind).
 
 **Encryption at rest.** Tokens: DPAPI. Attendance database and proof screenshots
-(`%LOCALAPPDATA%\zoom-companion\captures`): protected by the Windows user
+(`%LOCALAPPDATA%\AttendFlowDesktop\captures`): protected by the Windows user
 profile's file permissions (and BitLocker if the user enables it); not separately encrypted.
 
 **Retention and deletion.** Data stays until the user deletes it (deleting a record also deletes its

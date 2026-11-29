@@ -185,7 +185,7 @@ pub(crate) fn capture_meeting_window() -> Result<(Frame, WindowCandidate), Captu
  #[test] fn selects_largest_nonempty_fallback(){ let xs=vec![c("Other","",900,700,false),c("Other","Zoom Workplace",600,500,false)]; assert_eq!(pick_meeting_window(&xs).unwrap().width,600); }
  #[test] fn minimized_class_is_last_resort(){ let xs=vec![c("ConfMultiTabContentWndClass","",1,1,true)]; assert!(pick_meeting_window(&xs).unwrap().minimized); }
     /// Real Windows Graphics Capture smoke test on the taskbar (needs a desktop session):
-    /// `cargo test -p zoom-companion wgc_captures_taskbar -- --ignored`
+    /// `cargo test -p attendflow-cli wgc_captures_taskbar -- --ignored`
     #[cfg(windows)]
     #[test]
     #[ignore]

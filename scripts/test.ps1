@@ -8,6 +8,6 @@ Push-Location $script:RepoRoot
 try {
     cargo test --workspace
     if ($LASTEXITCODE -ne 0) { throw "cargo test failed ($LASTEXITCODE)" }
-    cargo run -q -p zoom-companion -- selftest
+    cargo run -q -p attendflow-cli -- selftest
     if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 } finally { Pop-Location }

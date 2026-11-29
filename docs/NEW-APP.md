@@ -1,6 +1,6 @@
 # New desktop attendance app — architecture and plan
 
-Status: P1 foundation implementation 2026-11-17. Working name **AttendFlow Desktop** (codename `zoom-companion`).
+Status: P1 foundation implementation 2026-11-17. Working name **AttendFlow Desktop** (engine/CLI `attendflow-cli`, formerly `zoom-companion`).
 Owner decisions: AttendFlow stays a Zoom App and must keep working with only the Apps
 SDK; this app is built separately in this repo and may duplicate AttendFlow logic.
 
@@ -16,7 +16,7 @@ SDK; this app is built separately in this repo and may duplicate AttendFlow logi
 ## Architecture
 
 ```text
-┌────────────── zoom-companion.exe (one process) ──────────────┐
+┌────────────── attendflow-cli.exe (one process) ──────────────┐
 │ SDK capture (zoom-bridge)  → instance tracker → event store   │
 │ attend-engine: identity, matching, presence, statuses, score  │
 │                (Rust port of AttendFlow semantics)            │
@@ -57,7 +57,7 @@ Decisions:
 - **No post-end restart**: a record is a meeting instance; an ended instance is never
   reopened or followed by an implicit new record (AttendFlow's phantom-session bug).
 - **Storage in the companion (SQLite, bundled rusqlite)** under
-  `%LOCALAPPDATA%\zoom-companion\data.db`, not browser IndexedDB, so data survives
+  `%LOCALAPPDATA%\AttendFlowDesktop\data.db`, not browser IndexedDB, so data survives
   browser resets and is reachable without the UI. The per-instance JSONL logs remain as
   an append-only backup.
 - **Same UI stack as AttendFlow** (Svelte 5, Vite, TS) so components and i18n can be
@@ -88,8 +88,8 @@ Decisions:
 ## As-built P1 notes
 
 - `crates/attend-store` provides SQLite migrations and revisioned config/state docs.
-- `zoom-companion serve` exposes the routes above; `serve --fake` starts the HTTP/UI
-  process without starting the SDK worker. `zoom-companion app` hosts the UI in a Wry /
+- `attendflow-cli serve` exposes the routes above; `serve --fake` starts the HTTP/UI
+  process without starting the SDK worker. `attendflow-cli app` hosts the UI in a Wry /
   Tao native window titled **AttendFlow Desktop**.
 - `apps/desktop-ui` is a Svelte 5/Vite presentation-only client. Live record changes
   arrive as `record_updated`; the client refetches the record. Generic/roster mode is

@@ -1,9 +1,9 @@
 //! AttendFlow Desktop launcher: the Start-menu / MSIX entry point.
 //!
-//! `zoom-companion.exe` is a console program (it is also the developer CLI), so
+//! `attendflow-cli.exe` is a console program (it is also the developer CLI), so
 //! starting it directly from a shortcut would flash a console window. This GUI
-//! subsystem launcher starts `zoom-companion.exe app` beside it with no console
-//! and sends its log output to `%LOCALAPPDATA%\zoom-companion\logs\app.log`
+//! subsystem launcher starts `attendflow-cli.exe app` beside it with no console
+//! and sends its log output to `%LOCALAPPDATA%\AttendFlowDesktop\logs\app.log`
 //! (the file users attach to support requests).
 #![windows_subsystem = "windows"]
 
@@ -26,7 +26,7 @@ fn launch() -> Result<(), String> {
     let companion = exe
         .parent()
         .ok_or("launcher has no parent folder")?
-        .join("zoom-companion.exe");
+        .join("attendflow-cli.exe");
     if !companion.is_file() {
         return Err(format!("Missing {}. Please reinstall the app.", companion.display()));
     }

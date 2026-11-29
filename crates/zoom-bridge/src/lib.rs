@@ -88,7 +88,7 @@ pub fn build_time_sdk_root() -> Option<PathBuf> {
     (!s.is_empty()).then(|| PathBuf::from(s))
 }
 
-/// Interop self-tests usable at runtime (`zoom-companion selftest`) and in
+/// Interop self-tests usable at runtime (`attendflow-cli selftest`) and in
 /// unit tests. They do not touch the SDK.
 pub mod selftest {
     use super::*;

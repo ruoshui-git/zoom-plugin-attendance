@@ -40,7 +40,7 @@ pub enum AuthError {
     TokenEndpoint { status: u16, detail: String },
     #[error("token store error: {0}")]
     Store(String),
-    #[error("not signed in (run `zoom-companion auth login`)")]
+    #[error("not signed in (run `attendflow-cli auth login`)")]
     NotSignedIn,
 }
 

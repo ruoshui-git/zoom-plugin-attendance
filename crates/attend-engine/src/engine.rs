@@ -777,7 +777,7 @@ pub fn build_record(
     let record_session = SessionRecord {
         session_id: meta.meeting_id.clone(),
         origin_session_key: meta.meeting_id.clone(),
-        record_source: "zoom-companion".into(),
+        record_source: "attendflow-desktop".into(),
         started_at: meta.started_at.clone(),
         ended_at: end.clone(),
         is_active: end.is_none(),

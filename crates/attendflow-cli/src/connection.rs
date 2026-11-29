@@ -100,7 +100,7 @@ impl std::fmt::Display for StartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StartError::NotConfigured => {
-                f.write_str("client_id not configured: run `zoom-companion config init --client-id <ID>`")
+                f.write_str("client_id not configured: run `attendflow-cli config init --client-id <ID>`")
             }
             StartError::ZoomNotRunning => f.write_str("Zoom Workplace (Zoom.exe) is not running"),
         }

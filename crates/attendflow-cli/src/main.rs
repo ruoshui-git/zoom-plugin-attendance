@@ -1,9 +1,9 @@
-//! zoom-companion — development CLI for the Zoom Plugin SDK baseline.
+//! attendflow-cli: AttendFlow Desktop engine (hosts the app window and local server) and developer CLI.
 //!
 //! Commands:
 //!   doctor              environment / SDK / DLL / Zoom Workplace / auth checks
 //!   selftest            Rust<->C++ interop self-tests (no Zoom needed)
-//!   config init|show    non-secret config (%APPDATA%\zoom-companion\config.toml)
+//!   config init|show    non-secret config (%APPDATA%\AttendFlowDesktop\config.toml)
 //!   auth login|status|logout   OAuth PKCE via loopback, DPAPI token store
 //!   connect             init SDK, authenticate over IPC, print events
 //!   participants        (in a meeting) GetParticipantsList / GetMySelf / meeting info
@@ -34,7 +34,7 @@ use zoom_bridge::{Event, Participant, Session, SessionConfig};
 use crate::config::Config;
 
 #[derive(Parser)]
-#[command(name = "zoom-companion", version, about = "Zoom Plugin SDK development companion")]
+#[command(name = "attendflow-cli", version, about = "AttendFlow Desktop engine and developer CLI")]
 struct Cli {
     /// Without a command, opens the AttendFlow Desktop window (same as `app`).
     #[command(subcommand)]
@@ -175,7 +175,7 @@ fn auth(cmd: AuthCmd) -> Result<()> {
         AuthCmd::Login { timeout } => {
             let cfg = Config::load()?;
             if cfg.client_id.is_empty() {
-                bail!("client_id not configured: run `zoom-companion config init --client-id <ID>`");
+                bail!("client_id not configured: run `attendflow-cli config init --client-id <ID>`");
             }
             println!("Opening the browser for Zoom sign-in (redirect {}).", cfg.redirect_uri);
             println!("Sign in as the SAME user that is signed in to Zoom Workplace.");
@@ -296,7 +296,7 @@ fn doctor() -> Result<()> {
             "OAuth tokens",
             format!("stored; scope {} {}", zoom_auth::PLUGIN_SDK_SCOPE, if t.has_scope(zoom_auth::PLUGIN_SDK_SCOPE) { "present" } else { "MISSING" }),
         ),
-        Ok(None) => check(false, "OAuth tokens", "not signed in (zoom-companion auth login)".into()),
+        Ok(None) => check(false, "OAuth tokens", "not signed in (attendflow-cli auth login)".into()),
         Err(e) => check(false, "OAuth tokens", e.to_string()),
     }
     if problems > 0 {

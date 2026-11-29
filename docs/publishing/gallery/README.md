@@ -19,7 +19,7 @@ From the repo root, with a release build and the UI built (`apps/desktop-ui/dist
 W=/tmp/gallery                      # any empty work folder
 python -I docs/publishing/gallery/tools/gen_gallery.py "$W/data"
 LOCALAPPDATA="$(cygpath -w "$W/data")" APPDATA="$(cygpath -w "$W/data")" \
-  target/release/zoom-companion.exe serve --port 47899 --ui apps/desktop-ui/dist &
+  target/release/attendflow-cli.exe serve --port 47899 --ui apps/desktop-ui/dist &
 python -I docs/publishing/gallery/tools/seed.py "$W/data" 47899
 mkdir -p "$W/shots" && cp packaging/assets/icon-source.png "$W/icon.png"
 node docs/publishing/gallery/tools/capture.mjs "$W/shots"

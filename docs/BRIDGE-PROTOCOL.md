@@ -1,4 +1,4 @@
-# Companion bridge protocol v1 (zoom-companion `serve` ⇄ AttendFlow "companion backend")
+# Companion bridge protocol v1 (attendflow-cli `serve` ⇄ AttendFlow "companion backend")
 
 Status: spec, 2026-11-17. Both sides implement exactly this; change it here first.
 
@@ -6,14 +6,14 @@ Status: spec, 2026-11-17. Both sides implement exactly this; change it here firs
 
 AttendFlow (repo `zoom-tracker`) is a Zoom App whose live capture needs host/co-host.
 The Plugin SDK gives a **non-host** attendee the full participant list and live
-join/leave events (verified, see SDK-NOTES "In-meeting observations"). `zoom-companion
+join/leave events (verified, see SDK-NOTES "In-meeting observations"). `attendflow-cli
 serve` owns the SDK session and streams a faithful, timestamped, replayable event log;
 AttendFlow runs in a normal browser and maps that log to the Zoom-Apps-shaped events
 its existing session engine already consumes.
 
 ## Transport and security
 
-- `zoom-companion serve [--port 47812] [--ui <dir>] [--open] [--allow-origin <origin>]...`
+- `attendflow-cli serve [--port 47812] [--ui <dir>] [--open] [--allow-origin <origin>]...`
 - Binds **127.0.0.1 only**. HTTP `GET /…` serves the AttendFlow build from `--ui` (SPA
   fallback to `index.html`, correct MIME types, `Cache-Control: no-store` for `index.html`).
 - WebSocket at `ws://127.0.0.1:<port>/bridge`, UTF-8 JSON text frames, one message per frame.
@@ -31,7 +31,7 @@ its existing session engine already consumes.
   with a known meeting number, and ends on `ENDED`/`FAILED`/`IDLE` after being in-meeting,
   or when the meeting number changes.
 - `instanceId = "pz-<meetingNumber>-<startedAtMs>"`; stable for the whole instance.
-- Persistence: `%LOCALAPPDATA%\zoom-companion\meetings\<instanceId>.jsonl` (every event,
+- Persistence: `%LOCALAPPDATA%\AttendFlowDesktop\meetings\<instanceId>.jsonl` (every event,
   append + flush) and `current.json` `{instanceId, meetingNumber, startedAt, lastSeq,
   lastSeenAt}`. If the companion restarts and finds the same meeting number in-meeting
   with `lastSeenAt` within 15 min, it **resumes** that instance (same id, seq continues).
@@ -102,7 +102,7 @@ initializing the Zoom SDK, for local UI work and integration tests.
   Pass the preview's `revisions` as `expectedRevisions` to detect changes made after
   preview. Meeting records are preserved.
 
-SQLite at `%LOCALAPPDATA%\\zoom-companion\\data.db` stores meeting metadata, events,
+SQLite at `%LOCALAPPDATA%\\AttendFlowDesktop\\data.db` stores meeting metadata, events,
 config docs, and record state. Existing `meetings/*.jsonl` files are imported
 idempotently at startup and remain the append-only backup.
 

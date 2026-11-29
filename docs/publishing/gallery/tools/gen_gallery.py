@@ -1,14 +1,14 @@
 """Demo data for Marketplace gallery screenshots (all names fictional).
 
 Usage: python -I gen_gallery.py <LOCALAPPDATA-root>
-Writes <root>/zoom-companion/meetings/*.jsonl (+ current.json for the live class),
+Writes <root>/AttendFlowDesktop/meetings/*.jsonl (+ current.json for the live class),
 <root>/config.json (roster/aliases/profiles) and <root>/states.json ({instanceId: mode}).
 """
 import json, os, random, sys, time
 
 random.seed(11)
 root = sys.argv[1]
-mdir = os.path.join(root, "zoom-companion", "meetings")
+mdir = os.path.join(root, "AttendFlowDesktop", "meetings")
 os.makedirs(mdir, exist_ok=True)
 
 NOW = int(time.time() * 1000)

@@ -93,7 +93,7 @@ audioType`. **No email, no persistent/registrant id, no join time.** `iUserID` i
 meeting-scoped; join/leave times must be timestamped by the companion when events arrive.
 
 Bridge already exposes: `Session::participants`, `myself`, `meeting_info`,
-`meeting_status`, and `Event::UserStatus` (CLI: `zoom-companion participants --watch N`).
+`meeting_status`, and `Event::UserStatus` (CLI: `attendflow-cli participants --watch N`).
 
 ## Newly wired experiment APIs (bridge ABI 2)
 

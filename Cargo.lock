@@ -155,6 +155,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "attendflow-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "attend-engine",
+ "attend-store",
+ "axum",
+ "chrono",
+ "clap",
+ "encoding_rs",
+ "env_logger",
+ "futures-util",
+ "http-body-util",
+ "log",
+ "mime_guess",
+ "png",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tao",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "tower",
+ "windows 0.61.3",
+ "windows-sys 0.59.0",
+ "wry",
+ "zoom-auth",
+ "zoom-bridge",
+]
+
+[[package]]
 name = "attendflow-desktop"
 version = "0.1.0"
 dependencies = [
@@ -4229,36 +4261,4 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "zoom-companion"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "attend-engine",
- "attend-store",
- "axum",
- "chrono",
- "clap",
- "encoding_rs",
- "env_logger",
- "futures-util",
- "http-body-util",
- "log",
- "mime_guess",
- "png",
- "rfd",
- "serde",
- "serde_json",
- "tao",
- "tokio",
- "tokio-tungstenite",
- "toml",
- "tower",
- "windows 0.61.3",
- "windows-sys 0.59.0",
- "wry",
- "zoom-auth",
- "zoom-bridge",
 ]

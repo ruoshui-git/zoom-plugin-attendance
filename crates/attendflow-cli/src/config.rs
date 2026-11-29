@@ -1,4 +1,4 @@
-//! Non-secret local configuration: `%APPDATA%\zoom-companion\config.toml`.
+//! Non-secret local configuration: `%APPDATA%\AttendFlowDesktop\config.toml`.
 //! Never put tokens or client secrets here.
 
 use std::path::PathBuf;
@@ -10,10 +10,10 @@ pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:47811/callback";
 pub const DEFAULT_DOMAIN: &str = "https://zoom.us";
 
 /// Public client ID compiled into release builds (`scripts\package.ps1 -ClientId`,
-/// via the `ZOOM_COMPANION_BUILTIN_CLIENT_ID` build env var) so end users never
+/// via the `ATTENDFLOW_BUILTIN_CLIENT_ID` build env var) so end users never
 /// configure anything. A public PKCE client ID is not a secret. A non-empty
-/// `client_id` in config.toml or `ZOOM_COMPANION_CLIENT_ID` still overrides it (dev).
-pub const BUILTIN_CLIENT_ID: &str = match option_env!("ZOOM_COMPANION_BUILTIN_CLIENT_ID") {
+/// `client_id` in config.toml or `ATTENDFLOW_CLIENT_ID` still overrides it (dev).
+pub const BUILTIN_CLIENT_ID: &str = match option_env!("ATTENDFLOW_BUILTIN_CLIENT_ID") {
     Some(id) => id,
     None => "",
 };
@@ -45,7 +45,7 @@ pub fn config_path() -> Result<PathBuf> {
 }
 
 impl Config {
-    /// File values, then env overrides (ZOOM_COMPANION_CLIENT_ID / _REDIRECT_URI).
+    /// File values, then env overrides (ATTENDFLOW_CLIENT_ID / _REDIRECT_URI).
     pub fn load() -> Result<Config> {
         let path = config_path()?;
         let mut cfg = match std::fs::read_to_string(&path) {
@@ -53,13 +53,13 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
-        if let Ok(v) = std::env::var("ZOOM_COMPANION_CLIENT_ID") {
+        if let Ok(v) = std::env::var("ATTENDFLOW_CLIENT_ID") {
             cfg.client_id = v;
         }
         if cfg.client_id.trim().is_empty() {
             cfg.client_id = BUILTIN_CLIENT_ID.trim().into();
         }
-        if let Ok(v) = std::env::var("ZOOM_COMPANION_REDIRECT_URI") {
+        if let Ok(v) = std::env::var("ATTENDFLOW_REDIRECT_URI") {
             cfg.redirect_uri = v;
         }
         Ok(cfg)
