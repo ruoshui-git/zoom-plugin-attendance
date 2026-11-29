@@ -9,7 +9,6 @@
 
 use std::fs::OpenOptions;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -22,6 +21,7 @@ fn main() {
 }
 
 fn launch() -> Result<(), String> {
+    let moved = attendflow_paths::migrate_legacy().map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let companion = exe
         .parent()
@@ -34,6 +34,11 @@ fn launch() -> Result<(), String> {
     cmd.arg("app").stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
     match open_log() {
         Some(log) => {
+            use std::io::Write;
+            let mut log = log;
+            for (old, new) in &moved {
+                let _ = writeln!(log, "moved data folder {} -> {}", old.display(), new.display());
+            }
             let err = log.try_clone().map_err(|e| e.to_string())?;
             cmd.stdout(log).stderr(err);
         }
@@ -45,9 +50,7 @@ fn launch() -> Result<(), String> {
 }
 
 fn open_log() -> Option<std::fs::File> {
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-        .join("zoom-companion")
-        .join("logs");
+    let dir = attendflow_paths::local_dir()?.join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     let log = dir.join("app.log");
     if std::fs::metadata(&log).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {

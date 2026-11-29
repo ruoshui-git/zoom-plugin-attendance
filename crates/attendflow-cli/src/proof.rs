@@ -62,7 +62,7 @@ impl TileWait {
     pub(crate) fn into_frame(self) -> Option<Frame> { self.last.map(|(frame, _)| frame) }
 }
 pub(crate) fn page_repeats(previous_pages:&[Vec<u8>],current:&[u8])->bool{previous_pages.iter().any(|p|p==current)}
-pub(crate) fn captures_dir(local_app_data:&Path,instance_id:&str)->PathBuf{let clean:String=instance_id.chars().map(|c|if c.is_ascii_alphanumeric()||c=='-'||c=='_'{c}else{'_'}).collect();local_app_data.join("zoom-companion").join("captures").join(clean)}
+pub(crate) fn captures_dir(local_app_data:&Path,instance_id:&str)->PathBuf{let clean:String=instance_id.chars().map(|c|if c.is_ascii_alphanumeric()||c=='-'||c=='_'{c}else{'_'}).collect();local_app_data.join(attendflow_paths::APP_DIR).join("captures").join(clean)}
 pub(crate) fn page_file_name(index:usize,at_ms:u64)->String{format!("page-{:02}-{}.png",index,at_ms)}
 pub(crate) fn encode_png(frame:&Frame)->Vec<u8>{
  let mut rgba=Vec::with_capacity(frame.width as usize*frame.height as usize*4);for p in frame.bgra.chunks_exact(4){rgba.extend_from_slice(&[p[2],p[1],p[0],p[3]])}
@@ -77,6 +77,6 @@ pub(crate) fn encode_png(frame:&Frame)->Vec<u8>{
  #[test]fn dark_gallery_counts_and_bar(){for n in [0,2,5]{let mut f=solid(960,540,100);for i in 0..n{let x=20+(i%3)*310;let y=20+(i/3)*170;rect(&mut f,x,y,x+270,y+150,0);}assert_eq!(count_dark_tiles(&f),n)}let mut f=solid(960,540,100);rect(&mut f,0,200,960,220,0);assert_eq!(count_dark_tiles(&f),0)}
  #[test]fn tile_wait_state_machine(){let mut w=TileWait::new();assert_eq!(w.push(solid(192,108,100),0),Decision::Wait);assert!(matches!(w.push(solid(192,108,100),500),Decision::Accept{..}));let mut w=TileWait::new();let mut a=solid(960,540,100);for (t,n) in [(0,3),(500,2),(1000,1)]{a=solid(960,540,100);for i in 0..n{rect(&mut a,20+i*300,20,280+i*300,170,0);}assert_eq!(w.push(a.clone(),t),Decision::Wait);}assert!(matches!(w.push(a,1500),Decision::Accept{..}));let mut w=TileWait::new();for t in (0..=10_000).step_by(500){let f=solid(192,108,(100+(t/500%2)*30)as u8);let d=w.push(f,t);if t==10_000{assert!(matches!(d,Decision::Timeout{..}))}}
  }
- #[test]fn repeats_paths_and_names(){assert!(page_repeats(&[vec![1,2],vec![3]],&[3]));assert_eq!(captures_dir(Path::new("C:/Users/u/AppData/Local"),"a/b"),Path::new("C:/Users/u/AppData/Local/zoom-companion/captures/a_b"));assert_eq!(page_file_name(1,42),"page-01-42.png");}
+ #[test]fn repeats_paths_and_names(){assert!(page_repeats(&[vec![1,2],vec![3]],&[3]));assert_eq!(captures_dir(Path::new("C:/Users/u/AppData/Local"),"a/b"),Path::new("C:/Users/u/AppData/Local/AttendFlowDesktop/captures/a_b"));assert_eq!(page_file_name(1,42),"page-01-42.png");}
  #[test]fn png_round_trip_dimensions(){let f=solid(4,3,90);let bytes=encode_png(&f);let decoder=png::Decoder::new(bytes.as_slice());let reader=decoder.read_info().unwrap();assert_eq!((reader.info().width,reader.info().height),(4,3));}
 }

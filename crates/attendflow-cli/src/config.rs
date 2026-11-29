@@ -40,8 +40,8 @@ impl Default for Config {
 }
 
 pub fn config_path() -> Result<PathBuf> {
-    let base = std::env::var_os("APPDATA").context("APPDATA not set")?;
-    Ok(PathBuf::from(base).join("zoom-companion").join("config.toml"))
+    let base = attendflow_paths::roaming_dir().context("APPDATA not set")?;
+    Ok(base.join("config.toml"))
 }
 
 impl Config {

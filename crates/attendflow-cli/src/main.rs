@@ -117,6 +117,17 @@ enum AuthCmd {
 }
 
 fn main() {
+    match attendflow_paths::migrate_legacy() {
+        Ok(moved) => {
+            for (old, new) in moved {
+                eprintln!("moved data folder {} -> {}", old.display(), new.display());
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     if let Err(e) = run(Cli::parse()) {
         eprintln!("error: {e:#}");
@@ -523,7 +534,7 @@ fn lab(log_path: Option<std::path::PathBuf>, script: Option<std::path::PathBuf>,
     }).transpose()?;
     let path = log_path.unwrap_or_else(|| {
         let root = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        root.join("zoom-companion").join("lab").join(format!("lab-{}.jsonl", chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ")))
+        root.join(attendflow_paths::APP_DIR).join("lab").join(format!("lab-{}.jsonl", chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ")))
     });
     if let Some(p) = path.parent() { std::fs::create_dir_all(p).context("creating lab log directory")?; }
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).with_context(|| format!("opening {}", path.display()))?;

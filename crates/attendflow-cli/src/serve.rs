@@ -522,7 +522,7 @@ fn meetings_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("zoom-companion")
+        .join(attendflow_paths::APP_DIR)
         .join("meetings")
 }
 fn origin_allowed(origin: Option<&str>, port: u16, allowed: &[String]) -> bool {
@@ -745,7 +745,7 @@ pub fn run(
             std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir)
-                .join("zoom-companion")
+                .join(attendflow_paths::APP_DIR)
         };
         let log_dir = if fake {
             data_dir.join("meetings")
@@ -938,7 +938,7 @@ pub fn app() -> anyhow::Result<()> {
     let mut web_context = wry::WebContext::new(
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .map(|d| d.join("zoom-companion").join("webview2")),
+            .map(|d| d.join(attendflow_paths::APP_DIR).join("webview2")),
     );
     let _webview = wry::WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&url)
@@ -1498,7 +1498,7 @@ async fn api_window_post(headers: HeaderMap, Json(request): Json<WindowRequest>)
     if changed { let _ = proxy.send_event(AppEvent::Window { mode: request.mode, pinned: request.pinned }); window_state::save(window_state_path(), state); }
     Json(window_json(state)).into_response()
 }
-fn window_state_path() -> PathBuf { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("zoom-companion").join("window.json") }
+fn window_state_path() -> PathBuf { attendflow_paths::local_dir().unwrap_or_else(std::env::temp_dir).join("window.json") }
 fn logical_window_rect(window: &tao::window::Window) -> Option<Rect> {
     let scale=window.current_monitor().map(|m|m.scale_factor()).unwrap_or(1.0);
     let p=window.outer_position().ok()?; let s=window.inner_size();

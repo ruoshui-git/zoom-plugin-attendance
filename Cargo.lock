@@ -161,6 +161,7 @@ dependencies = [
  "anyhow",
  "attend-engine",
  "attend-store",
+ "attendflow-paths",
  "axum",
  "chrono",
  "clap",
@@ -190,8 +191,13 @@ dependencies = [
 name = "attendflow-desktop"
 version = "0.1.0"
 dependencies = [
+ "attendflow-paths",
  "windows-sys 0.59.0",
 ]
+
+[[package]]
+name = "attendflow-paths"
+version = "0.1.0"
 
 [[package]]
 name = "autocfg"
@@ -4240,6 +4246,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zoom-auth"
 version = "0.1.0"
 dependencies = [
+ "attendflow-paths",
  "base64 0.22.1",
  "getrandom 0.3.4",
  "log",

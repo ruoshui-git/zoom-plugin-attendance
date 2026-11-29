@@ -14,11 +14,12 @@ use windows_sys::Win32::Security::Cryptography::{
 use crate::{AuthError, TokenSet};
 
 /// Application-specific entropy (not a secret; scopes the blob to this app).
+// Kept from the old app name: changing it would make existing tokens undecryptable.
 const ENTROPY: &[u8] = b"zoom-companion/tokens/v1";
 
 pub fn default_store_path() -> Result<PathBuf, AuthError> {
-    let base = std::env::var_os("LOCALAPPDATA").ok_or(AuthError::Store("LOCALAPPDATA not set".into()))?;
-    Ok(PathBuf::from(base).join("zoom-companion").join("tokens.dpapi"))
+    let base = attendflow_paths::local_dir().ok_or(AuthError::Store("LOCALAPPDATA not set".into()))?;
+    Ok(base.join("tokens.dpapi"))
 }
 
 fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
