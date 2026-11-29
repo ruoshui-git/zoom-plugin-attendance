@@ -72,13 +72,27 @@
   $: backupBusy = $busyKeys.has("settings-backup");
   $: exampleBusy = $busyKeys.has("settings-example");
   $: restoreBusy = $busyKeys.has("settings-restore");
+  $: presetBusy = $busyKeys.has("settings-preset");
   $: clearBusy = $busyKeys.has("settings-clear");
   $: zoomBusy = $busyKeys.has("settings-zoom");
   $: settingsBusy = $busyKeys.has("settings-save");
   async function saveSettingsBusy(){ await runBusy("settings-save", saveSettings); }
 
   let fileInput: HTMLInputElement;
+  let presetInput: HTMLInputElement;
   let restorePreview: any = null;
+  const presetEndpoint = "/api/import/attendflow-backup";
+  const presetSections = [
+    ["roster", "花名册", "Roster"],
+    ["aliases", "名称匹配", "Name matching"],
+    ["profiles", "考勤配置", "Attendance profiles"],
+  ] as const;
+  type PresetPreview = {
+    current: Record<string, number>;
+    incoming: Record<string, number>;
+    revisions: Record<string, number>;
+  };
+  let presetPreview: { name: string; data: Record<string, unknown>; summary: PresetPreview } | null = null;
   function clearRecordView(){record.set({rows:[],summary:{}});recordEvents.set([]);stateValue.set({mode:'generic'});stateRevision.set(0);}
   const scaleLabels = [
     ["紧凑", "Compact"], ["中等", "Medium"], ["大号", "Large"],
@@ -126,6 +140,7 @@
   }
   async function restoreBackup(event: Event) {
     const input=event.currentTarget as HTMLInputElement; const file=input.files?.[0]; if(!file)return;
+    presetPreview = null;
     restorePreview=null;
     try {
       const data=JSON.parse(await file.text());
@@ -141,6 +156,58 @@
     await runBusy("settings-restore", async () => { const r=await fetch('/api/backup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(restorePreview)});const d=await r.json().catch(()=>({}));
     if(r.ok){restorePreview=null;$meeting=null;clearRecordView();await Promise.all([loadConfig(),refresh()]);toast.success(t(`完整备份已恢复。考勤记录 ${d.records} 条，花名册 ${d.roster} 条，名称匹配 ${d.aliases} 条，考勤配置 ${d.profiles} 条。`,`Backup restored. Records: ${d.records}, roster: ${d.roster}, matching: ${d.aliases}, profiles: ${d.profiles}.`))}
     else toast.error(r.status===409?t('会议端当前仍在记录考勤，请结束后再恢复备份。','Meeting panel is still capturing attendance. End the attendance record before restoring a full backup.'):d.message||d.error||'Restore failed'); });
+  }
+  async function previewPreset(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    await runBusy("settings-preset", async () => {
+      presetPreview = null;
+      restorePreview = null;
+      try {
+        const fileData = JSON.parse(await file.text());
+        // Send only configuration, including when a full backup was selected.
+        const { version, schemaVersion, rosterPeople, aliasMappings, attendanceProfiles, settings } = fileData;
+        const data = { version, schemaVersion, rosterPeople, aliasMappings, attendanceProfiles, settings };
+        const response = await fetch(`${presetEndpoint}/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        });
+        const summary = await response.json().catch(() => ({}));
+        if (!response.ok) throw Error(summary.message || t("无法预览此预设。", "Could not preview this preset."));
+        presetPreview = { name: file.name, data, summary };
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t("无法读取此预设。", "Could not read this preset."));
+      }
+    });
+  }
+  async function importPreset() {
+    const preview = presetPreview;
+    if (!preview) return;
+    await runBusy("settings-preset", async () => {
+      try {
+        const response = await fetch(presetEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...preview.data, expectedRevisions: preview.summary.revisions }),
+        });
+        if (response.status === 409) {
+          presetPreview = null;
+          throw Error(t("预览后配置已更改，请重新选择预设文件。", "Configuration changed after preview. Select the preset file again."));
+        }
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw Error(error.message || t("无法导入此预设。", "Could not import this preset."));
+        }
+        presetPreview = null;
+        await Promise.all([loadConfig(), refresh()]);
+        toast.success(t("配置预设已导入。", "Configuration preset imported."));
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t("无法导入此预设。", "Could not import this preset."));
+      }
+    });
   }
   async function clearLocalRecords(){if(!await confirmDialog({title:t('清空本地数据','Clear Local Data'),message:t('确定要清空当前设备上的所有本地数据吗？这会删除考勤记录、花名册、名称匹配、考勤配置和同步状态，并恢复为全新空白状态。此操作无法撤销。','Are you sure you want to clear all local data on this device? This deletes attendance records, roster, Zoom name matching, attendance profiles, and sync state, then resets the app to a blank slate. This cannot be undone.'),destructive:true}))return;await runBusy("settings-clear", async()=>{const r=await fetch('/api/local-data',{method:'DELETE'});const d=await r.json().catch(()=>({}));if(r.ok){$meeting=null;clearRecordView();await Promise.all([loadConfig(),refresh()]);toast.success(t(`本地数据已清空。考勤记录 ${d.records} 条，花名册 ${d.roster} 条，名称匹配 ${d.aliases} 条，考勤配置 ${d.profiles} 条已重置。`,`Local data cleared. Reset ${d.records} attendance records, ${d.roster} roster entries, ${d.aliases} matching rows, and ${d.profiles} attendance profiles.`))}else toast.error(r.status===409?t('会议端当前仍在记录考勤，请结束后再清空本地数据。','Meeting panel is still capturing attendance. End the attendance record before clearing local data.'):d.message||d.error||'Clear failed')})}
   async function exportBackup(){ await runBusy("settings-backup", downloadBackup); }
@@ -199,15 +266,17 @@
       </button>{/if}
   </div>
   <div class="settings-actions">
-    <button onclick={loadExamples} disabled={exampleBusy}>
+    <button onclick={loadExamples} disabled={exampleBusy || presetBusy}>
       {exampleBusy ? t("写入中…", "Loading…") : t("导入示例数据", "Load example data")}
     </button><button onclick={exportBackup} disabled={backupBusy}>
       {backupBusy ? t("导出中…", "Exporting…") : t("导出完整备份", "Export full backup")}
-    </button><button disabled={!!$meeting || restoreBusy} title={$meeting ? t('会议端当前仍在记录考勤，请结束后再恢复备份。','Meeting panel is still capturing attendance. End the attendance record before restoring a full backup.') : ''} onclick={() => fileInput.click()}>
+    </button><button disabled={presetBusy || exampleBusy || restoreBusy || clearBusy} onclick={() => presetInput.click()}>
+      {t("导入配置预设", "Import Configuration Preset")}
+    </button><button disabled={!!$meeting || restoreBusy || presetBusy} title={$meeting ? t('会议端当前仍在记录考勤，请结束后再恢复备份。','Meeting panel is still capturing attendance. End the attendance record before restoring a full backup.') : ''} onclick={() => fileInput.click()}>
       {t("恢复完整备份", "Restore Full Backup")}
     </button><button
       class="danger"
-      disabled={!!$meeting || clearBusy}
+      disabled={!!$meeting || clearBusy || presetBusy}
       title={$meeting ? t('会议端当前仍在记录考勤，请结束后再清空本地数据。','Meeting panel is still capturing attendance. End the attendance record before clearing local data.') : ''}
       onclick={clearLocalRecords}
     >
@@ -219,7 +288,41 @@
       hidden
       onchange={restoreBackup}
     />
+    <input
+      bind:this={presetInput}
+      type="file"
+      accept="application/json,.json"
+      aria-label={t("配置预设文件", "Configuration preset file")}
+      hidden
+      onchange={previewPreset}
+    />
   </div>
+  {#if presetPreview}
+    <div class="restore-preview">
+      <h3>{t("配置预览", "Configuration preview")}</h3>
+      <p>{presetPreview.name}</p>
+      <p>{t("导入将替换下列配置，并保留已有考勤记录。", "Import replaces the configuration below and keeps existing attendance records.")}</p>
+      <table>
+        <thead>
+          <tr><th>{t("数据区域", "Data Area")}</th><th>{t("当前本地", "Current Local")}</th><th>{t("预设内容", "Preset Content")}</th></tr>
+        </thead>
+        <tbody>
+          {#each presetSections as [key, zh, en]}
+            <tr><th scope="row">{t(zh, en)}</th><td>{presetPreview.summary.current[key]}</td><td>{presetPreview.summary.incoming[key]}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if presetPreview.summary.revisions.settings !== undefined}
+        <p>{t("此文件也将替换本地应用设置。", "This file also replaces local app settings.")}</p>
+      {/if}
+      <div class="actions">
+        <button class="primary" onclick={importPreset} disabled={presetBusy || exampleBusy || restoreBusy || clearBusy}>
+          {presetBusy ? t("导入中…", "Importing…") : t("应用预设", "Apply Preset")}
+        </button>
+        <button onclick={() => presetPreview = null} disabled={presetBusy}>{t("取消", "Cancel")}</button>
+      </div>
+    </div>
+  {/if}
   {#if restorePreview}
     <div class="restore-preview"><h3>{t('备份预览','Backup preview')}</h3>
       <p>{t('备份版本','Backup Version')}: {restorePreview.summary.version}　{t('备份时间','Backed Up At')}: {restorePreview.summary.exportedAt}</p>

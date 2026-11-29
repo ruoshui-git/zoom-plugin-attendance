@@ -853,6 +853,7 @@ pub fn run(
             )
             .route("/api/meetings/:id/reconciliation", post(api_reconciliation_decision))
             .route("/api/import/attendflow-backup", post(api_import_backup))
+            .route("/api/import/attendflow-backup/preview", post(api_import_backup_preview))
             .route(
                 "/api/backup",
                 get(api_export_backup).post(api_restore_backup),
@@ -3508,7 +3509,17 @@ fn normalize_imported_record(item: &Value, index: usize) -> Result<Value, String
         .unwrap_or("Imported meeting");
     let started = parse_meeting_timestamp(&source_meeting["startedAt"]).unwrap_or_else(now);
     let mut record = if is_session {
-        json!({"rows":session["derivedRows"],"summary":session["summary"],"mode":"roster"})
+        let mut record = json!({
+            "rows": session["derivedRows"],
+            "summary": session["summary"],
+            "mode": session["mode"].as_str().filter(|mode| matches!(*mode, "generic" | "roster")).unwrap_or("roster"),
+        });
+        for key in ["movementEvents", "nameChangeEvents", "raiseHandEntries", "raiseHandCaptures"] {
+            if session[key].is_array() {
+                record[key] = session[key].clone();
+            }
+        }
+        record
     } else {
         item["record"].clone()
     };
@@ -4150,6 +4161,81 @@ async fn api_clear_local_data(State(a): State<App>, headers: HeaderMap) -> Respo
         Err(e) => api_error(e),
     }
 }
+fn preset_documents(body: &Value) -> Result<Vec<(&'static str, &'static str, Value)>, String> {
+    let version = body["version"]
+        .as_u64()
+        .or_else(|| body["schemaVersion"].as_u64());
+    if version != Some(3) {
+        return Err("Expected an AttendFlow v3 preset or backup.".into());
+    }
+    let mut docs = Vec::new();
+    for (key, field) in [
+        ("roster", "rosterPeople"),
+        ("aliases", "aliasMappings"),
+        ("profiles", "attendanceProfiles"),
+    ] {
+        let value = body.get(field).ok_or_else(|| format!("Missing {field}."))?;
+        if let Some(error) = config_schema_error(key, value) {
+            return Err(error);
+        }
+        docs.push((key, field, value.clone()));
+    }
+    let mut person_ids = std::collections::HashSet::new();
+    for person in body["rosterPeople"].as_array().unwrap() {
+        let id = person["personId"].as_u64().ok_or("Roster entries must be objects with a person ID.")?;
+        if !person_ids.insert(id) {
+            return Err(format!("Duplicate roster person ID {id}."));
+        }
+    }
+    for alias in body["aliasMappings"].as_array().unwrap() {
+        let id = alias["personId"].as_u64().ok_or("Alias entries must be objects with a person ID.")?;
+        if !person_ids.contains(&id) {
+            return Err(format!("A Zoom name refers to missing roster person ID {id}."));
+        }
+    }
+    if let Some(settings) = body.get("settings") {
+        // Desktop can export an empty array for an uninitialized settings document.
+        if settings.is_object() {
+            docs.push(("settings", "settings", settings.clone()));
+        } else if !settings.as_array().is_some_and(Vec::is_empty) {
+            return Err("Settings must be an object.".into());
+        }
+    }
+    Ok(docs)
+}
+
+fn preset_validation_error(message: String) -> Response {
+    Json(json!({"error":"validation_error","message":message}))
+        .into_response_with_status(StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+async fn api_import_backup_preview(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(r) = api_origin(&a, &headers) {
+        return r;
+    }
+    let docs = match preset_documents(&body) {
+        Ok(docs) => docs,
+        Err(error) => return preset_validation_error(error),
+    };
+    let mut current = serde_json::Map::new();
+    let mut incoming = serde_json::Map::new();
+    let mut revisions = serde_json::Map::new();
+    for (key, _, value) in docs {
+        let (revision, stored) = match a.store.get_doc(key) {
+            Ok(result) => result,
+            Err(error) => return api_error(error),
+        };
+        current.insert(key.into(), json!(stored.as_array().map_or(0, Vec::len)));
+        incoming.insert(key.into(), json!(value.as_array().map_or(0, Vec::len)));
+        revisions.insert(key.into(), json!(revision));
+    }
+    Json(json!({"current":current,"incoming":incoming,"revisions":revisions})).into_response()
+}
+
 async fn api_import_backup(
     State(a): State<App>,
     headers: HeaderMap,
@@ -4158,47 +4244,33 @@ async fn api_import_backup(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    let version = body["version"]
-        .as_u64()
-        .or_else(|| body["schemaVersion"].as_u64());
-    if version != Some(3) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"expected AttendFlow backup v3"})),
-        )
-            .into_response();
-    }
-    let entries = [
-        ("roster", "rosterPeople"),
-        ("aliases", "aliasMappings"),
-        ("profiles", "attendanceProfiles"),
-        ("settings", "settings"),
-    ];
-    // Validate every section before writing any, so a bad backup changes nothing.
-    for (key, field) in entries {
-        let val = body.get(field).cloned().unwrap_or(Value::Array(vec![]));
-        if let Some(message) = config_schema_error(key, &val) {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({"error":"validation_error","message":message})),
-            )
-                .into_response();
-        }
-    }
+    let preset = match preset_documents(&body) {
+        Ok(docs) => docs,
+        Err(error) => return preset_validation_error(error),
+    };
+    let mut docs = Vec::new();
     let mut counts = serde_json::Map::new();
-    for (key, field) in entries {
-        let val = body.get(field).cloned().unwrap_or(Value::Array(vec![]));
-        let revision = a.store.get_doc(key).map(|x| x.0).unwrap_or(0);
-        if let Err(e) = a.store.put_doc(key, revision, &val, now()) {
-            return api_error(e);
-        }
-        counts.insert(field.into(), json!(val.as_array().map_or(0, |x| x.len())));
+    for (key, field, value) in preset {
+        let revision = if let Some(revisions) = body.get("expectedRevisions") {
+            let Some(revision) = revisions[key].as_u64() else {
+                return preset_validation_error(format!("Missing preview revision for {key}."));
+            };
+            revision
+        } else {
+            match a.store.get_doc(key) {
+                Ok((revision, _)) => revision,
+                Err(error) => return api_error(error),
+            }
+        };
+        counts.insert(field.into(), json!(value.as_array().map_or(0, Vec::len)));
+        docs.push((key.to_owned(), revision, value));
     }
-    let sessions = body
-        .get("sessions")
-        .and_then(Value::as_array)
-        .map_or(0, |x| x.len());
-    Json(json!({"imported":counts,"sessionsIgnored":sessions})).into_response()
+    match a.store.put_docs_atomic(&docs, now()) {
+        Ok(Ok(_)) => Json(json!({"imported":counts,"sessionsIgnored":backup_counts(&body)["records"]})).into_response(),
+        Ok(Err((key, revision))) => Json(json!({"error":"stale_revision","key":key,"revision":revision}))
+            .into_response_with_status(StatusCode::CONFLICT),
+        Err(error) => api_error(error),
+    }
 }
 #[tokio::test]
 async fn roster_csv_preview_api_decodes_and_returns_commit_plan() {
@@ -4842,6 +4914,10 @@ async fn backup_import_revision_conflict_and_state_notification() {
         Store::open(std::env::temp_dir().join(format!("zc-api-import-{}.db", now()))).unwrap(),
     );
     store.upsert_meeting(&json!({"instanceId":"m1","meetingNumber":"1","topic":"Demo","startedAt":1,"isHost":false}),None,1).unwrap();
+    let saved_event = json!({"example":"saved"});
+    store.append_event("m1", 1, 1, "note", &saved_event).unwrap();
+    let saved_settings = json!({"exportLanguage":"zh"});
+    store.put_doc("settings", 0, &saved_settings, 1).unwrap().unwrap();
     let (tx, _) = broadcast::channel(8);
     let mut updates = tx.subscribe();
     let app = App {
@@ -4861,6 +4937,7 @@ async fn backup_import_revision_conflict_and_state_notification() {
     };
     let api = Router::new()
         .route("/api/import/attendflow-backup", post(api_import_backup))
+        .route("/api/import/attendflow-backup/preview", post(api_import_backup_preview))
         .route(
             "/api/backup",
             get(api_export_backup).post(api_restore_backup),
@@ -4878,21 +4955,41 @@ async fn backup_import_revision_conflict_and_state_notification() {
             get(api_get_state).put(api_put_state),
         )
         .with_state(app);
-    let backup = json!({"version":3,
+    let mut backup = json!({"version":3,
         "rosterPeople":[{"personId":1,"canonicalName":"Ada Lovelace","pinyin":"ada lovelace","group":"","active":true}],
         "aliasMappings":[{"zoomName":"Ada","personId":1,"notes":""}],
         "attendanceProfiles":[{"id":"default","name":"Default","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true}],
         "sessions":[{},{}]});
-    let req = axum::http::Request::builder()
-        .method("POST")
-        .uri("/api/import/attendflow-backup")
-        .header("content-type", "application/json")
-        .body(axum::body::Body::from(backup.to_string()))
-        .unwrap();
-    assert_eq!(
-        api.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::OK
-    );
+    let post_backup = |path: &str, value: &Value| {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(value.to_string()))
+            .unwrap()
+    };
+    let endpoint = "/api/import/attendflow-backup";
+    let preview_req = post_backup("/api/import/attendflow-backup/preview", &backup);
+    let preview_response = api.clone().oneshot(preview_req).await.unwrap();
+    assert_eq!(preview_response.status(), StatusCode::OK);
+    let preview: Value = serde_json::from_slice(&preview_response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(preview["current"], json!({"roster":0,"aliases":0,"profiles":0}));
+    assert_eq!(preview["incoming"], json!({"roster":1,"aliases":1,"profiles":1}));
+    assert_eq!(store.get_doc("roster").unwrap().0, 0);
+    backup["expectedRevisions"] = preview["revisions"].clone();
+    let committed = api.clone().oneshot(post_backup(endpoint, &backup)).await.unwrap();
+    assert_eq!(committed.status(), StatusCode::OK);
+    assert_eq!(store.get_doc("settings").unwrap(), (1, saved_settings));
+    assert_eq!(store.events("m1").unwrap()[0].payload, saved_event);
+    let mut stale_backup = backup.clone();
+    stale_backup["expectedRevisions"]["roster"] = json!(1);
+    stale_backup["rosterPeople"][0]["canonicalName"] = json!("Changed name");
+    let stale = api.clone().oneshot(post_backup(endpoint, &stale_backup)).await.unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(store.get_doc("roster").unwrap().1, backup["rosterPeople"]);
+    let records_only = json!({"version":3,"records":[]});
+    let rejected = api.clone().oneshot(post_backup(endpoint, &records_only)).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(store.get_doc("roster").unwrap().0, 1);
     assert_eq!(
         store
@@ -5288,7 +5385,7 @@ async fn profile_json_import_preview_and_commit_upsert_by_id() {
 }
 
 #[tokio::test]
-async fn attendflow_record_import_preview_then_commit_stores_derived_rows() {
+async fn attendflow_record_import_round_trips_rows_and_activity() {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
     let store = Arc::new(
@@ -5319,8 +5416,21 @@ async fn attendflow_record_import_preview_then_commit_stores_derived_rows() {
             post(api_records_import_commit),
         )
         .route("/api/meetings/:id/record", get(api_record))
+        .route("/api/meetings/:id/export", get(api_record_export))
         .with_state(app);
-    let input = json!({"version":3,"session":{"sessionId":"af-session","metadata":{"meetingId":"4321","meetingTopic":"Imported session","startedAt":1700000000000_u64},"derivedRows":[{"zoomName":"Ada","currentStatus":"present"}]}});
+    let timestamp = "2026-01-01T10:00:00Z";
+    let input = json!({"version":3,"session":{
+        "sessionId":"af-session",
+        "meetingId":"4321",
+        "meetingTopic":"Imported session",
+        "startedAt":timestamp,
+        "mode":"generic",
+        "derivedRows":[{"zoomName":"张伟","currentStatus":"present"}],
+        "movementEvents":[{"type":"join","timestamp":timestamp,"participant":{"screenName":"张伟"}}],
+        "nameChangeEvents":[{"timestamp":timestamp,"previousScreenName":"张伟","nextScreenName":"李娜"}],
+        "raiseHandEntries":[{"timestamp":timestamp,"screenName":"张伟","action":"raise"}],
+        "raiseHandCaptures":[{"timestamp":timestamp,"screenNames":["张伟"],"totalCount":1}]
+    }});
     let req = axum::http::Request::builder()
         .method("POST")
         .uri("/api/records/import/preview")
@@ -5349,11 +5459,25 @@ async fn attendflow_record_import_preview_then_commit_stores_derived_rows() {
         .uri(format!("/api/meetings/{id}/record"))
         .body(axum::body::Body::empty())
         .unwrap();
-    let response = api.oneshot(req).await.unwrap();
+    let response = api.clone().oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let record: Value =
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(record["rows"][0]["zoomName"], "Ada");
+    assert_eq!(record["rows"], input["session"]["derivedRows"]);
+    assert_eq!(record["mode"], "generic");
+
+    let req = axum::http::Request::builder()
+        .uri(format!("/api/meetings/{id}/export?kind=json"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = api.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let exported: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    for key in ["movementEvents", "nameChangeEvents", "raiseHandEntries", "raiseHandCaptures"] {
+        assert_eq!(record[key], input["session"][key], "imported {key}");
+        assert_eq!(exported["session"][key], input["session"][key], "exported {key}");
+    }
 }
 #[tokio::test]
 async fn zoom_endpoints_report_status_and_reject_foreign_origins() {

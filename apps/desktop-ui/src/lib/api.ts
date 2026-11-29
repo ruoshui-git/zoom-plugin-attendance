@@ -126,7 +126,12 @@ export async function loadConfig() {
   set(s.configRevision, revisions);
   set(
     s.settings,
-    configs.settings || { exportLanguage: "en", filterDefaultsClosed: false },
+    // An uninitialized settings doc is stored as [], which must not replace the defaults.
+    {
+      exportLanguage: "en",
+      filterDefaultsClosed: false,
+      ...(configs.settings && typeof configs.settings === "object" && !Array.isArray(configs.settings) ? configs.settings : {}),
+    },
   );
   savedSettingsSnapshot = { ...value(s.settings) };
 }

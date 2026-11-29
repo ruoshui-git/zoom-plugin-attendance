@@ -95,9 +95,12 @@ initializing the Zoom SDK, for local UI work and integration tests.
   `leftEarly`, `absent`, `ignored`, and `total`.
 - `GET /api/meetings/:id/state` → `{revision,value}`. `PUT` uses the same revisioned
   body and response as config.
-- `POST /api/import/attendflow-backup` accepts backup v3 JSON. It stores
-  `rosterPeople`, `aliasMappings`, and `attendanceProfiles` as the three config docs,
-  ignores session records, and reports imported item counts and `sessionsIgnored`.
+- `POST /api/import/attendflow-backup/preview` validates an AttendFlow v3 preset
+  or backup and returns current and incoming config counts and revisions.
+- `POST /api/import/attendflow-backup` atomically replaces the roster, name mappings,
+  and attendance profiles. A supplied settings object also replaces local settings.
+  Pass the preview's `revisions` as `expectedRevisions` to detect changes made after
+  preview. Meeting records are preserved.
 
 SQLite at `%LOCALAPPDATA%\\zoom-companion\\data.db` stores meeting metadata, events,
 config docs, and record state. Existing `meetings/*.jsonl` files are imported
