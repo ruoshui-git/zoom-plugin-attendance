@@ -1,10 +1,22 @@
+import { DateTime } from 'luxon';
+
 export const statusTags = ['seen', 'full_present', 'late', 'returned', 'left_early', 'missing', 'ignored'] as const;
+
+function matchesMeetingDate(value: unknown, query: string): boolean {
+  const date = typeof value === 'number' ? DateTime.fromMillis(value)
+    : typeof value === 'string' ? DateTime.fromISO(value) : null;
+  return Boolean(date?.isValid && date.toFormat('yyyy-MM-dd HH:mm:ss').startsWith(query));
+}
 
 export function filterMeetings(meetings: any[], options: { search?: string; mode?: string; source?: string; status?: string } = {}) {
   const search = (options.search || '').trim().toLocaleLowerCase();
+  const dateSearch = search.replace('t', ' ');
   return meetings.filter((meeting) => {
-    const text = `${meeting.customName || ''} ${meeting.topic || ''} ${meeting.meetingNumber || ''} ${meeting.startedAt || ''} ${meeting.endedAt || ''}`.toLocaleLowerCase();
-    if (search && !text.includes(search)) return false;
+    const text = `${meeting.customName || ''} ${meeting.topic || ''} ${meeting.meetingNumber || ''}`.toLocaleLowerCase();
+    const matchesDate = /^\d{4}/.test(dateSearch)
+      && [meeting.startedAt, meeting.endedAt].some((value) => matchesMeetingDate(value, dateSearch)
+        || (typeof value === 'string' && value.toLowerCase().startsWith(search)));
+    if (search && !text.includes(search) && !matchesDate) return false;
     if (options.mode && options.mode !== 'all' && (meeting.mode || 'generic') !== options.mode) return false;
     if (options.source && options.source !== 'all' && (meeting.source || 'live') !== options.source) return false;
     if (options.status === 'ended' && !meeting.endedAt) return false;

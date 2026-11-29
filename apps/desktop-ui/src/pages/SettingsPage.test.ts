@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
 import { uiScale } from "../lib/stores";
@@ -29,5 +29,52 @@ describe("SettingsPage UI size slider", () => {
     expect(get(uiScale)).toBe("large");
     expect(success).toHaveBeenCalledTimes(1);
     expect(success).toHaveBeenCalledWith("Settings panel UI size set to Large.");
+  });
+});
+
+describe("SettingsPage configuration preset", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("previews configuration and applies it without sending meeting records", async () => {
+    const preset = {
+      version: 3,
+      rosterPeople: [{ personId: 1, canonicalName: "Test Person" }],
+      aliasMappings: [],
+      attendanceProfiles: [],
+    };
+    const revisions = { roster: 2, aliases: 3, profiles: 4 };
+    const endpoint = "/api/import/attendflow-backup";
+    const fetchMock = vi.fn((path: string, _options?: RequestInit) => Promise.resolve(Response.json(
+      path === `${endpoint}/preview`
+        ? { current: { roster: 5, aliases: 0, profiles: 1 }, incoming: { roster: 1, aliases: 0, profiles: 0 }, revisions }
+        : path === "/api/meetings" ? [] : { revision: 4, value: [] },
+    )));
+    vi.stubGlobal("fetch", fetchMock);
+    success.mockClear();
+    render(SettingsPage);
+    const input = screen.getByLabelText("Configuration preset file");
+    const chooser = vi.spyOn(input, "click");
+    await fireEvent.click(screen.getByRole("button", { name: "Import Configuration Preset" }));
+    expect(chooser).toHaveBeenCalledOnce();
+
+    const file = new File([JSON.stringify({ ...preset, records: [{ meeting: { instanceId: "saved-meeting" } }] })], "preset.json");
+    await fireEvent.change(input, { target: { files: [file] } });
+    const apply = await screen.findByRole("button", { name: "Apply Preset" });
+    const rosterRow = screen.getByRole("row", { name: "Roster 5 1" });
+    expect(within(rosterRow).getByRole("rowheader", { name: "Roster" })).toBeTruthy();
+    const request = (index: number) => {
+      const [url, options] = fetchMock.mock.calls[index];
+      return [url, JSON.parse(String(options?.body))];
+    };
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(request(0)).toEqual([`${endpoint}/preview`, preset]);
+
+    await fireEvent.click(apply);
+    await waitFor(() => expect(success).toHaveBeenCalledWith("Configuration preset imported."));
+    expect(request(1)).toEqual([endpoint, { ...preset, expectedRevisions: revisions }]);
+    expect(screen.queryByRole("button", { name: "Apply Preset" })).toBeNull();
   });
 });

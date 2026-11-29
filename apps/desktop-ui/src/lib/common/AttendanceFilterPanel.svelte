@@ -18,6 +18,7 @@
   export let activeFilter = "";
   export let ascending = true;
   export let cameraBasis: "now" | "ever" = "ever";
+  export let generatePinyin = false;
   export let onRows: (rows: any[]) => void = () => {};
   export let onActiveFilterChange: (filter: string) => void = () => {};
   let filterOpen = initiallyOpen, appliedFilterDefault = !initiallyOpen;
@@ -35,7 +36,7 @@
   $: if (!groupOrder.length || groupOrder.some((g) => !groupNames.includes(g))) { groupOrder = [...groupOrder.filter((g) => groupNames.includes(g)), ...profileGroupOrder.filter((g) => !groupOrder.includes(g))]; selectedGroups = [...selectedGroups.filter((g) => groupNames.includes(g)), ...groupNames.filter((g) => !selectedGroups.includes(g))]; }
   $: if (groupNames.length && !selectedGroups.length) selectedGroups = [...groupNames];
   $: if ($settings.filterDefaultsClosed !== appliedFilterDefault) { appliedFilterDefault = $settings.filterDefaultsClosed; filterOpen = !$settings.filterDefaultsClosed; }
-  $: sortedRows = sortAttendanceRows(rows, { sectionOrder: visibleSections, groups: groupOrder, expectations: expectationOrder, cameras: cameraOrder, selectedGroups, selectedExpectations: expectations, selectedCameras: selectedCamera, cameraBasis, ascending });
+  $: sortedRows = sortAttendanceRows(rows, { sectionOrder: visibleSections, groups: groupOrder, expectations: expectationOrder, cameras: cameraOrder, selectedGroups, selectedExpectations: expectations, selectedCameras: selectedCamera, cameraBasis, generatePinyin, ascending });
   $: filteredRows = filterRowsByTag(sortedRows, activeFilter).filter((r: any) => selectedCamera.includes(cameraKey(r, cameraBasis)) && (!rosterMode || selectedGroups.includes(groupKey(r.group))) && (!rosterMode || expectations.includes(r.isExpected === false ? "unexpected" : "expected")) && rowMatchesSearch(r, search));
   $: onRows(filteredRows);
   function handleDragEnd(event: any) {

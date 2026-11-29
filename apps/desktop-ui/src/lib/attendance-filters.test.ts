@@ -91,4 +91,20 @@ describe('rowMatchesSearch', () => {
     expect(rowMatchesSearch(row, '  ')).toBe(true);
     expect(rowMatchesSearch(row, '别人')).toBe(false);
   });
+
+  it('generates pinyin for generic, unmatched, and roster display names', () => {
+    expect(rowMatchesSearch({ zoomName: '张伟' }, 'Zhang Wei')).toBe(true);
+    expect(rowMatchesSearch({ zoomName: '李明', zoomNames: ['张伟', '李明'], matchStatus: 'unmatched', pinyin: null }, 'zhangwei')).toBe(true);
+    const matched = { canonicalName: '张伟', zoomName: '李明', pinyin: 'willchang' };
+    expect(rowMatchesSearch(matched, 'li ming')).toBe(true);
+    expect(rowMatchesSearch(matched, 'zhangwei')).toBe(true);
+    expect(rowMatchesSearch(matched, 'Will Chang')).toBe(true);
+  });
+
+  it('sorts live names by generated pinyin with a preference for saved spellings', () => {
+    const names = [{ zoomName: '张伟' }, { zoomName: 'Alice' }, { zoomName: '李明' }, { canonicalName: '陈敏', pinyin: 'minchen' }];
+    const options = { sectionOrder: [], generatePinyin: true };
+    expect(sortAttendanceRows(names, options)).toEqual([names[1], names[2], names[3], names[0]]);
+    expect(sortAttendanceRows(names, { ...options, ascending: false })).toEqual([names[0], names[3], names[2], names[1]]);
+  });
 });

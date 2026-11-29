@@ -3,6 +3,7 @@
   import { importFieldLabel } from "./import-field-labels";
   import { onMount } from "svelte";
   import FormActions from "./common/FormActions.svelte";
+  import RosterPicker from "./common/RosterPicker.svelte";
   import ImportWorkflowPanel from "./common/ImportWorkflowPanel.svelte";
   import { confirmDialog } from "./ui";
   import { saveConfig } from "./api";
@@ -10,6 +11,7 @@
   import ImportPreviewSummary from "./common/ImportPreviewSummary.svelte";
   import { toast } from "./toast";
   import { busyKeys, runBusy } from "./busy";
+  import { buildPinyin, normalizeSearchName } from "./name-search";
   $: saving = $busyKeys.has(`config-${tab}-save`);
   $: deleting = $busyKeys.has(`config-${tab}-delete`);
   $: bulkSaving = $busyKeys.has(`config-${tab}-bulk-save`);
@@ -31,6 +33,7 @@
   let selected: (number | string)[] = [];
   let form: any = null;
   let editing = -1;
+  let autoPinyin = true;
   let error = "";
   let bulkOpen = false,
     bulkGroup = "",
@@ -73,8 +76,6 @@
       default: return t("未知", "Unknown");
     }
   }
-  const names = (r: any) =>
-    `${r.personId} ${r.canonicalName || ""} ${r.pinyin || ""}`;
   const rowKey = (r: any) =>
     tab === "roster" ? r.personId : (r.id ?? (r.zoomName || r.alias));
   $: data = (tab === "roster" ? roster : aliases)
@@ -98,9 +99,11 @@
       return values.every(
         (v: any, i: number) =>
           !filters[String(i)] ||
-          String(v ?? "")
+          (tab === "roster" && i === 2
+            ? normalizeSearchName(String(v ?? "")).includes(normalizeSearchName(filters[String(i)]))
+            : String(v ?? "")
             .toLowerCase()
-            .includes(filters[String(i)].toLowerCase()),
+            .includes(filters[String(i)].trim().toLowerCase())),
       );
     })
     .sort(
@@ -125,7 +128,15 @@
             ? { canonicalName: "", pinyin: "", group: "", active: true }
             : { zoomName: "", personId: "", notes: "" }),
         };
+    if (tab === "roster") {
+      autoPinyin = !form.pinyin?.trim();
+      if (autoPinyin) form.pinyin = buildPinyin(form.canonicalName.trim());
+    }
     error = "";
+  }
+  function updateCanonicalName(event: Event) {
+    form.canonicalName = (event.currentTarget as HTMLInputElement).value;
+    if (autoPinyin) form.pinyin = buildPinyin(form.canonicalName.trim());
   }
   async function submit() {
     try {
@@ -135,16 +146,7 @@
         form.canonicalName = form.canonicalName.trim();
         if (!form.canonicalName)
           throw Error(t("姓名不能为空", "Canonical name is required"));
-        if (!form.pinyin.trim())
-          form.pinyin = (
-            await (
-              await fetch("/api/names/pinyin", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: form.canonicalName }),
-              })
-            ).json()
-          ).pinyin;
+        if (!form.pinyin?.trim()) form.pinyin = buildPinyin(form.canonicalName);
         form.personId =
           editing < 0
             ? Math.max(0, ...rows.map((x: any) => x.personId || 0)) + 1
@@ -539,11 +541,13 @@
             ID<input value={form.personId} readonly />
           </label>{/if}<label>
           {t("姓名", "Canonical name")} *<input
-            bind:value={form.canonicalName}
+            value={form.canonicalName}
+            oninput={updateCanonicalName}
           />
         </label><label>
           {t("拼音", "Pinyin")}<input
             bind:value={form.pinyin}
+            oninput={(event) => { autoPinyin = !event.currentTarget.value.trim(); }}
             placeholder={t("留空自动生成", "Auto-generated when blank")}
           />
         </label><label>
@@ -554,15 +558,16 @@
         </label>{:else}<label>
           {t("昵称", "Nickname")} *<input bind:value={form.zoomName} />
         </label><label>
-          {t("对应人员", "Roster person")} *<select
-            bind:value={form.personId}
-          >
-            <option value="">
-              {t("选择人员", "Choose person")}
-            </option>{#each roster as p}<option value={p.personId}>
-                {p.personId} · {p.canonicalName} · {p.pinyin}
-              </option>{/each}
-          </select>
+          {t("对应人员", "Roster person")} *<RosterPicker
+            {roster}
+            {language}
+            value={form.personId || undefined}
+            includeInactive
+            disabled={saving || deleting}
+            placeholder={t("搜索姓名、拼音或编号", "Search names, pinyin, or ID")}
+            onSelect={(id) => { form.personId = id; }}
+            onClear={() => { form.personId = ""; }}
+          />
         </label><label>
           {t("备注", "Notes")}<textarea bind:value={form.notes}></textarea>
         </label>{/if}{#if error}<p class="error">{error}</p>{/if}<FormActions

@@ -97,6 +97,11 @@ describe("action feedback (busy states and toasts)", () => {
     await saveSettings();
     expect(toastTexts()).toEqual(["success:Export language set to Chinese."]);
   });
+  it("an uninitialized settings doc ([]) keeps the default export language", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ revision: 0, value: [] }), { status: 200 })));
+    await loadConfig();
+    expect(get(stores.settings)).toEqual({ exportLanguage: "en", filterDefaultsClosed: false });
+  });
   it("Esc closes the roster edit form, and its close button has a label and tooltip", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
     await openAddRoster();

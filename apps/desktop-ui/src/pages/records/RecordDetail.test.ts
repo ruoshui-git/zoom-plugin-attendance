@@ -50,17 +50,50 @@ describe("RecordDetail attendance filters", () => {
     uiLanguage.set('zh-CN');
     meeting.set({ startedAt: '2026-01-01T10:00:00' } as any);
     recordEvents.set([
-      { kind: 'users', at: 1, users: [{ userId: 7, name: 'Ada' }] },
+      { kind: 'users', at: 1, users: [{ userId: 7, name: '张伟' }, { userId: 8, name: '李明' }] },
       { kind: 'feedback', seq: 2, at: new Date(2026, 0, 1, 10, 1).getTime(), userId: 7, type: 2 },
       { kind: 'reaction', seq: 3, at: new Date(2026, 0, 1, 10, 2).getTime(), userId: 7, type: 2 },
+      { kind: 'reaction', seq: 4, at: new Date(2026, 0, 1, 10, 3).getTime(), userId: 8, type: 1 },
     ] as any);
     const { container } = render(RecordDetail);
     await fireEvent.click(screen.getByRole('tab', { name: /反应与反馈/ }));
     expect(container.textContent).toContain('应用连接前设置的反馈不可见');
-    expect(container.textContent).toContain('Ada');
+    expect(container.textContent).toContain('张伟');
     expect(container.textContent).toContain('点赞');
     expect(container.textContent).toContain('1');
     expect(screen.getByLabelText('开始时间')).toBeTruthy();
+    await fireEvent.input(screen.getByRole('textbox', { name: '搜索姓名或拼音' }), { target: { value: 'Zhang Wei' } });
+    expect(screen.getByText('点赞')).toBeTruthy();
+    expect(screen.queryByText('鼓掌')).toBeNull();
+  });
+
+  it("searches imported attendance, movement, name changes and raise-hand entries by pinyin", async () => {
+    const timestamp = "2026-01-01T10:00:00Z";
+    settings.set({ filterDefaultsClosed: false });
+    meeting.set({ instanceId: "imported-1", source: "imported" });
+    record.set({
+      mode: "generic",
+      rows: [{ zoomName: "李明", currentStatus: "present" }, { zoomName: "张伟", currentStatus: "present" }],
+      movementEvents: [{ type: "join", timestamp, participant: { screenName: "张伟" } }],
+      nameChangeEvents: [{ timestamp, previousScreenName: "张伟", nextScreenName: "李明" }],
+      raiseHandEntries: [{ timestamp, screenName: "张伟", action: "raise" }],
+    });
+    render(RecordDetail);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "Li Ming" } });
+    expect(screen.getByText("李明")).toBeTruthy();
+    expect(screen.queryByText("张伟")).toBeNull();
+
+    await fireEvent.click(screen.getByRole("tab", { name: /Name Changes/ }));
+    await fireEvent.input(screen.getByPlaceholderText("Old/new name or pinyin"), { target: { value: "zhangwei" } });
+    expect(screen.getByText("李明")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("tab", { name: /Entry\/Exit/ }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search events" }), { target: { value: "zhangwei" } });
+    expect(screen.getByText("张伟")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("tab", { name: /Raise Hand/ }));
+    await fireEvent.input(screen.getByPlaceholderText("Search by name or pinyin"), { target: { value: "zhangwei" } });
+    expect(screen.getByText("张伟")).toBeTruthy();
   });
 
   it("localizes manual attendance values and hides unknown raw values in Chinese", async () => {
