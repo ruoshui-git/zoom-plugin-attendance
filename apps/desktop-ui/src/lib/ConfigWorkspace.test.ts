@@ -126,6 +126,47 @@ describe("configuration import preview component", () => {
     expect(screen.getByLabelText("Canonical name *")).toBeTruthy();
   });
 
+  it("previews pinyin as the name changes and saves a manual spelling", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ value: [], revision: 1 }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(ConfigWorkspace, { language: "en" });
+    await fireEvent.click(screen.getByRole("button", { name: /Add Person/ }));
+    const name = screen.getByLabelText("Canonical name *");
+    const pinyin = screen.getByLabelText("Pinyin") as HTMLInputElement;
+    await fireEvent.input(name, { target: { value: "张伟" } });
+    expect(pinyin.value).toBe("zhangwei");
+    await fireEvent.input(pinyin, { target: { value: "Will Chang" } });
+    await fireEvent.input(name, { target: { value: "张伟文" } });
+    expect(pinyin.value).toBe("Will Chang");
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith("/api/config/roster", expect.objectContaining({
+      method: "PUT",
+      body: expect.stringContaining('"pinyin":"Will Chang"'),
+    }));
+  });
+
+  it("assigns a nickname by typing pinyin and choosing with the keyboard", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ value: [], revision: 1 }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(ConfigWorkspace, { language: "en", activeTab: "aliases", roster: [
+      { personId: 7, canonicalName: "张伟", pinyin: "", active: false },
+      { personId: 8, canonicalName: "李娜", pinyin: "lina", active: true },
+    ] });
+    await fireEvent.click(screen.getByRole("button", { name: /Add Match/ }));
+    await fireEvent.input(screen.getByLabelText("Nickname *"), { target: { value: "Zoom Nickname" } });
+    const picker = screen.getByRole("combobox", { name: "Search names, pinyin, or ID" });
+    await fireEvent.input(picker, { target: { value: "Zhang Wei" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /张伟/ })).toBeTruthy();
+    await fireEvent.keyDown(picker, { key: "Enter" });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fetchMock).toHaveBeenCalledWith("/api/config/aliases", expect.objectContaining({
+      method: "PUT",
+      body: expect.stringContaining('"personId":7'),
+    }));
+  });
+
   it("says the file has no changes instead of showing an empty table", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ revision: 1, value: [], changes: [] }) }));
     render(ConfigWorkspace, { language: "en", roster: [], aliases: [] });

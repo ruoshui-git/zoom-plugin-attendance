@@ -1,6 +1,7 @@
 export const DEFAULT_FILTER_SECTION_ORDER = ['expectation', 'group'];
 export const STATUS_ORDER = ['present', 'late', 'returnedAfterLongAbsence', 'leftEarly', 'missing'];
 import { groupKey } from './group-label';
+import { buildPinyin, matchesNameSearch, normalizeSearchName } from './name-search';
 
 export function cameraKey(row: any, basis: 'now' | 'ever' = 'ever'): 'on' | 'off' | 'unknown' {
   if (basis === 'now') return !row?.isCurrentlyPresent || typeof row?.media?.videoOn !== 'boolean' ? 'unknown' : row.media.videoOn ? 'on' : 'off';
@@ -60,12 +61,12 @@ export function reorderFilterOrder<T extends { id: string }>(order: string[], vi
   return mergeVisibleOrder(order, visibleOrder, reordered);
 }
 
-export function normalizeSearchName(value: string) {
-  return value.trim().toLowerCase().replace(/[\s　]+/g, '').replace(/[()（）[\]【】{}<>《》"'“”‘’.,，。!！?？、:：;；\-_]/g, '');
-}
-
-export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string[]; groups?: string[]; expectations?: string[]; cameras?: string[]; selectedGroups?: string[]; selectedExpectations?: string[]; selectedCameras?: string[]; cameraBasis?: 'now' | 'ever'; ascending?: boolean } = {}) {
-  const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, groups = [], expectations = ['expected', 'unexpected'], cameras = ['on', 'off', 'unknown'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], selectedCameras = ['on', 'off', 'unknown'], cameraBasis = 'ever', ascending = true } = options;
+export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string[]; groups?: string[]; expectations?: string[]; cameras?: string[]; selectedGroups?: string[]; selectedExpectations?: string[]; selectedCameras?: string[]; cameraBasis?: 'now' | 'ever'; generatePinyin?: boolean; ascending?: boolean } = {}) {
+  const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, groups = [], expectations = ['expected', 'unexpected'], cameras = ['on', 'off', 'unknown'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], selectedCameras = ['on', 'off', 'unknown'], cameraBasis = 'ever', generatePinyin = false, ascending = true } = options;
+  const nameKeys = new Map<any, string>(rows.map((row) => {
+    const name = row.canonicalName || row.zoomName || '';
+    return [row, row.pinyin || (generatePinyin ? buildPinyin(name) : name)];
+  }));
   return [...rows].sort((a, b) => {
     for (const section of sectionOrder) {
       const aKey = section === 'camera' ? cameraKey(a, cameraBasis) : section === 'group' ? groupKey(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
@@ -77,24 +78,22 @@ export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string
     }
     const statusDiff = STATUS_ORDER.indexOf(a.currentStatus) - STATUS_ORDER.indexOf(b.currentStatus);
     if (statusDiff) return (STATUS_ORDER.indexOf(a.currentStatus) < 0 ? 999 : STATUS_ORDER.indexOf(a.currentStatus)) - (STATUS_ORDER.indexOf(b.currentStatus) < 0 ? 999 : STATUS_ORDER.indexOf(b.currentStatus));
-    return (a.pinyin || a.canonicalName || a.zoomName || '').localeCompare(b.pinyin || b.canonicalName || b.zoomName || '', 'zh-CN') * (ascending ? 1 : -1);
+    return (nameKeys.get(a) ?? '').localeCompare(nameKeys.get(b) ?? '', 'zh-CN') * (ascending ? 1 : -1);
   });
 }
 
 export function filterAttendanceRows(rows: any[], options: { status?: string; groups?: string[]; expectations?: string[]; search?: string; roster?: boolean } = {}) {
-  const needle = normalizeSearchName(options.search || '');
   return rows.filter((row) => {
     if (options.status && options.status !== 'total' && !(row.tags || []).includes(options.status)) return false;
     if (options.roster && options.groups && !options.groups.includes(groupKey(row.group))) return false;
     if (options.roster && options.expectations && !options.expectations.includes(row.isExpected === false ? 'unexpected' : 'expected')) return false;
-    return rowMatchesSearch(row, needle);
+    return rowMatchesSearch(row, options.search || '');
   });
 }
 
-/** True when any of the row's names (incl. earlier Zoom names) contains the query, compared after normalizeSearchName. */
+/** Search the canonical name and current and former Zoom names. */
 export function rowMatchesSearch(row: any, query: string) {
-  const needle = normalizeSearchName(query || '');
-  if (!needle) return true;
-  const names = [row.canonicalName, row.zoomName, row.pinyin, row.zoomPinyin, row.canonicalPinyin, ...(Array.isArray(row.zoomNames) ? row.zoomNames : [])];
-  return names.some((name) => typeof name === 'string' && name.length > 0 && normalizeSearchName(name).includes(needle));
+  return matchesNameSearch(normalizeSearchName(query),
+    [row.canonicalName, row.zoomName, ...(Array.isArray(row.zoomNames) ? row.zoomNames : [])],
+    [row.pinyin, row.zoomPinyin, row.canonicalPinyin]);
 }

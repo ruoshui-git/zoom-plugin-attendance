@@ -36,6 +36,17 @@ describe("LiveAttendanceView", () => {
     expect(screen.queryByText("Grace Hopper")).toBeNull();
   });
 
+  it("finds generic participants by pinyin in the compact status table", async () => {
+    settings.set({ filterDefaultsClosed: false });
+    render(LiveAttendanceView, { view: "status", compact: true, record: { rows: [
+      { zoomName: "张伟", currentStatus: "present" },
+      { zoomName: "李娜", currentStatus: "present" },
+    ] } });
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "Zhang Wei" } });
+    expect(screen.getByText("张伟")).toBeTruthy();
+    expect(screen.queryByText("李娜")).toBeNull();
+  });
+
   it("starts with the filters collapsed when the setting is enabled", () => {
     settings.set({ filterDefaultsClosed: true });
     const { container } = render(LiveAttendanceView, { view: "status", record: { rows: [] } });
@@ -122,6 +133,35 @@ describe("LiveAttendanceView", () => {
     expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
     expect(container.textContent).toContain("Ada New");
     expect(container.textContent).not.toContain("Someone Else");
+  });
+
+  it("keeps movement, rename, and raise-hand pinyin searches independent", async () => {
+    const timestamp = "2026-01-01T10:00:00Z";
+    const { rerender } = render(LiveAttendanceView, { props: { view: "entry", record: {
+      movementEvents: [
+        { type: "join", timestamp, participant: { screenName: "张伟" } },
+        { type: "join", timestamp, participant: { screenName: "李娜" } },
+      ],
+      nameChangeEvents: [{ timestamp, previousScreenName: "陈敏", nextScreenName: "王明" }],
+    }, events: [
+      { kind: "users", users: [{ userId: 1, name: "赵云" }] },
+      { kind: "hand", seq: 2, at: Date.parse(timestamp), userId: 1, raised: true },
+    ] } });
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "zhangwei" } });
+    expect(screen.getByText("张伟")).toBeTruthy();
+    expect(screen.queryByText("李娜")).toBeNull();
+
+    await rerender({ view: "names" });
+    const renameSearch = screen.getByPlaceholderText("Old/new name or pinyin") as HTMLInputElement;
+    expect(renameSearch.value).toBe("");
+    await fireEvent.input(renameSearch, { target: { value: "chen min" } });
+    expect(screen.getByText("王明")).toBeTruthy();
+
+    await rerender({ view: "hands" });
+    const handSearch = screen.getByPlaceholderText("Search by name or pinyin…") as HTMLInputElement;
+    expect(handSearch.value).toBe("");
+    await fireEvent.input(handSearch, { target: { value: "zhao yun" } });
+    expect(screen.getByText("赵云")).toBeTruthy();
   });
 
   it("shows full status names and toggles a preset off on a second click", async () => {

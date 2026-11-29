@@ -12,6 +12,14 @@ describe('record detail helpers', () => {
     expect(filterMeetings(meetings, { search: 'absent' })).toEqual([]);
     expect(filterMeetings([{ topic: 'Default', customName: 'Quarterly planning' }], { search: 'quarterly' })).toHaveLength(1);
   });
+  it('searches actual API timestamps by local date and time prefix', () => {
+    const meeting = { topic: 'Weekly staff', startedAt: new Date(2026, 10, 25, 0, 5).getTime() };
+    expect(filterMeetings([meeting], { search: '2026-11' })).toEqual([meeting]);
+    expect(filterMeetings([meeting], { search: '2026-11-25 00:05' })).toEqual([meeting]);
+    expect(filterMeetings([meeting], { search: '2026-11-25T00:05' })).toEqual([meeting]);
+    expect(filterMeetings([meeting], { search: '2026-11-24' })).toEqual([]);
+    expect(filterMeetings([meeting], { search: 'weekly' })).toEqual([meeting]);
+  });
   const rows = [
     { zoomName: 'Bee', pinyin: 'bee', score: 50, totalPresenceMinutes: 20, tags: ['seen'], hasBeenSeen: true },
     { zoomName: 'Ada', pinyin: 'ada', score: 95, totalPresenceMinutes: 4, tags: ['late'], hasBeenSeen: true, wasLate: true },
