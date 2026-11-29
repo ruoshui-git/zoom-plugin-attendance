@@ -235,6 +235,7 @@ export async function deleteRecords(ids: string[], target: DataTarget = "live") 
   if (target === "viewed" || deleted.has(String(value(s.viewedMeeting)?.instanceId))) { set(s.viewedMeeting, null); set(s.viewedRecord, { rows: [], summary: {}, loading: false }); }
   if (deleted.has(String(value(s.meeting)?.instanceId))) set(s.meeting, null);
   ids.forEach(invalidateRecord); await refresh({ changed: ids });
+  return await response.json().catch(() => ({}));
 }
 export async function previewRecordImport(eventOrData: Event | unknown) {
   let data: unknown;

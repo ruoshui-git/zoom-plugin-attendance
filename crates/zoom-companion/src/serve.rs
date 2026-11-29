@@ -3954,18 +3954,21 @@ async fn api_delete_records(
             .into_response();
     }
     let mut deleted = 0;
+    let mut cleanup_errors = Vec::new();
     for id in ids.iter().filter_map(Value::as_str) {
         match a.store.delete_meeting(id) {
             Ok(true) => {
                 deleted += 1;
-                // Proof screenshots belong to the record (R-D.5).
-                let _ = fs::remove_dir_all(proof_dir(&a, id));
+                if let Err(e) = remove_record_files(&a, id) {
+                    log::warn!("failed to clean local files for {id}: {e}");
+                    cleanup_errors.push(json!({"instanceId":id,"message":e.to_string()}));
+                }
             }
             Ok(false) => {}
             Err(e) => return api_error(e),
         }
     }
-    Json(json!({"deleted":deleted})).into_response()
+    Json(json!({"deleted":deleted,"cleanupErrors":cleanup_errors})).into_response()
 }
 async fn api_export_backup(State(a): State<App>, headers: HeaderMap) -> Response {
     if let Some(r) = api_origin(&a, &headers) {
@@ -4033,16 +4036,23 @@ async fn api_restore_backup(
                 .into_response()
         }
     };
+    let old_ids = a.store.meetings().unwrap_or_default().into_iter().map(|m|m.instance_id).collect::<Vec<_>>();
     if let Err(e) = a.store.replace_all(&docs, &records, now()) {
         return api_error(e);
     }
+    let retained = records.iter().filter_map(|r|r["meeting"]["instanceId"].as_str()).collect::<std::collections::HashSet<_>>();
+    let mut cleanup_errors = Vec::new();
+    for id in old_ids.iter().filter(|id| !retained.contains(id.as_str())) {
+        if let Err(e) = remove_record_files(&a,id) { log::warn!("failed to clean local files for {id}: {e}"); cleanup_errors.push(json!({"instanceId":id,"message":e.to_string()})); }
+    }
+    cleanup_jsonl_files(&a, &mut cleanup_errors);
     let _ = a.tx.send(json!({"type":"state_updated"}));
     for record in &records {
         if let Some(id) = record["meeting"]["instanceId"].as_str() {
             emit_record_updated(&a, id);
         }
     }
-    Json(json!({"records":records.len(),"roster":docs[0].1.as_array().map_or(0, Vec::len),"aliases":docs[1].1.as_array().map_or(0, Vec::len),"profiles":docs[2].1.as_array().map_or(0, Vec::len)})).into_response()
+    Json(json!({"records":records.len(),"roster":docs[0].1.as_array().map_or(0, Vec::len),"aliases":docs[1].1.as_array().map_or(0, Vec::len),"profiles":docs[2].1.as_array().map_or(0, Vec::len),"cleanupErrors":cleanup_errors})).into_response()
 }
 fn backup_counts(value: &Value) -> Value {
     json!({"records":value["records"].as_array().or_else(||value["sessions"].as_array()).map_or(0, Vec::len),"roster":value["rosterPeople"].as_array().map_or(0, Vec::len),"aliases":value["aliasMappings"].as_array().map_or(0, Vec::len),"profiles":value["attendanceProfiles"].as_array().map_or(0, Vec::len)})
@@ -4154,8 +4164,12 @@ async fn api_clear_local_data(State(a): State<App>, headers: HeaderMap) -> Respo
     let profile = json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true});
     match a.store.clear_all_with_counts(&profile, now()) {
         Ok((records, roster, aliases, profiles)) => {
+            let mut cleanup_errors = Vec::new();
+            cleanup_jsonl_files(&a, &mut cleanup_errors);
+            let captures = a.log_dir.parent().unwrap_or(&a.log_dir).join("captures");
+            if let Err(e) = fs::remove_dir_all(&captures) { if e.kind()!=std::io::ErrorKind::NotFound { log::warn!("failed to clean captures folder: {e}"); cleanup_errors.push(json!({"instanceId":"captures","message":e.to_string()})); } }
             let _ = a.tx.send(json!({"type":"state_updated"}));
-            Json(json!({"records":records,"roster":roster,"aliases":aliases,"profiles":profiles}))
+            Json(json!({"records":records,"roster":roster,"aliases":aliases,"profiles":profiles,"cleanupErrors":cleanup_errors}))
                 .into_response()
         }
         Err(e) => api_error(e),
@@ -4427,6 +4441,18 @@ fn proof_dir(a: &App, instance_id: &str) -> PathBuf {
     let base = a.log_dir.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| a.log_dir.clone());
     let clean: String = instance_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     base.join("captures").join(clean)
+}
+
+fn remove_record_files(a: &App, id: &str) -> std::io::Result<()> {
+    let log = a.log_dir.join(format!("{id}.jsonl"));
+    if let Err(e) = fs::remove_file(log) { if e.kind()!=std::io::ErrorKind::NotFound { return Err(e); } }
+    if let Err(e) = fs::remove_dir_all(proof_dir(a,id)) { if e.kind()!=std::io::ErrorKind::NotFound { return Err(e); } }
+    Ok(())
+}
+
+fn cleanup_jsonl_files(a: &App, errors: &mut Vec<Value>) {
+    let entries = match fs::read_dir(&a.log_dir) { Ok(v)=>v, Err(e)=> { if e.kind()!=std::io::ErrorKind::NotFound { log::warn!("failed to read log directory: {e}"); errors.push(json!({"instanceId":"logs","message":e.to_string()})); } return; } };
+    for entry in entries.flatten() { let p=entry.path(); if p.extension().is_some_and(|x|x=="jsonl") { if let Err(e)=fs::remove_file(&p) { log::warn!("failed to remove {}: {e}",p.display()); errors.push(json!({"instanceId":p.file_stem().and_then(|x|x.to_str()).unwrap_or("log"),"message":e.to_string()})); } } }
 }
 
 /// Only names written by the capture run (`page-NN-<ms>.png`) can be served.
