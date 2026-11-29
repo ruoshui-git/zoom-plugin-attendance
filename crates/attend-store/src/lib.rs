@@ -413,6 +413,12 @@ impl Store {
             }
             let mut payload = v.clone();
             if let Some(o) = payload.as_object_mut() {
+                // Logs written before 2026-11-29 stored the feedback/reaction code in `type`.
+                if matches!(kind, "feedback" | "reaction") && !o.contains_key("code") {
+                    if let Some(code) = o.get("type").filter(|t| t.is_number()).cloned() {
+                        o.insert("code".into(), code);
+                    }
+                }
                 for k in ["type", "seq", "at", "instanceId", "kind"] {
                     o.remove(k);
                 }

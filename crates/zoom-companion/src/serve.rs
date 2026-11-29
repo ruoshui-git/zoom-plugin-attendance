@@ -104,10 +104,15 @@ struct LogEvent {
 }
 impl LogEvent {
     fn wire(&self) -> Value {
-        let mut v = json!({"type":"event","seq":self.seq,"at":self.at,"instanceId":self.instance_id,"kind":self.kind});
-        if let (Some(a), Some(b)) = (v.as_object_mut(), self.payload.as_object()) {
-            a.extend(b.clone())
-        };
+        // Envelope fields are written last so a payload key can never replace them
+        // (a payload `type` once turned feedback events into `"type":2`, and they were dropped).
+        let mut v = if self.payload.is_object() { self.payload.clone() } else { json!({}) };
+        let o = v.as_object_mut().expect("object");
+        o.insert("type".into(), json!("event"));
+        o.insert("seq".into(), json!(self.seq));
+        o.insert("at".into(), json!(self.at));
+        o.insert("instanceId".into(), json!(self.instance_id));
+        o.insert("kind".into(), json!(self.kind));
         v
     }
 }
@@ -491,11 +496,11 @@ impl Tracker {
             }
             Event::Other { name, code, value, .. } if name == "OnEmojiFeedbackReceived" => {
                 if code != 1 {
-                    if let Some(v) = self.emit("feedback", json!({"userId":value as u32,"type":code})) { out.push(v) }
+                    if let Some(v) = self.emit("feedback", json!({"userId":value as u32,"code":code})) { out.push(v) }
                 }
             }
             Event::Other { name, code, value, .. } if name == "OnEmojiReactionReceived" => {
-                if let Some(v) = self.emit("reaction", json!({"userId":value as u32,"type":code})) { out.push(v) }
+                if let Some(v) = self.emit("reaction", json!({"userId":value as u32,"code":code})) { out.push(v) }
             }
             Event::Other { name, .. } if name == "OnAllHandsLowered" => {
                 if let Some(v) = self.emit("all_hands_lowered", json!({})) {
@@ -2058,12 +2063,37 @@ mod tests {
         let yes = t.apply(other("OnEmojiFeedbackReceived", 2, 5), None);
         assert_eq!(yes[0]["kind"], "feedback");
         assert_eq!(yes[0]["userId"], 5);
-        assert_eq!(yes[0]["type"], 2);
+        assert_eq!(yes[0]["type"], "event");
+        assert_eq!(yes[0]["code"], 2);
         assert!(t.apply(other("OnEmojiFeedbackReceived", 1, 5), None).is_empty());
         let reaction = t.apply(other("OnEmojiReactionReceived", 2, 5), None);
         assert_eq!(reaction[0]["kind"], "reaction");
         assert_eq!(reaction[0]["userId"], 5);
-        assert_eq!(reaction[0]["type"], 2);
+        assert_eq!(reaction[0]["type"], "event");
+        assert_eq!(reaction[0]["code"], 2);
+    }
+    #[test]
+    fn feedback_and_reactions_are_stored_and_logged() {
+        let (app, root) = deletion_test_app("reactions");
+        let log_dir = root.join("meetings");
+        let events = {
+            let mut t = app.tracker.lock().unwrap();
+            t.root = Some(log_dir.clone());
+            let mut out = t.start("7".into(), "Class".into(), 1, 3, None).into_iter().collect::<Vec<_>>();
+            out.extend(t.apply(other("OnEmojiFeedbackReceived", 2, 5), None));
+            out.extend(t.apply(other("OnEmojiReactionReceived", 3, 5), None));
+            out
+        };
+        let id = events[0]["instanceId"].as_str().unwrap().to_owned();
+        publish(&app, events);
+        let stored: Vec<(String, Value)> = app.store.events(&id).unwrap().into_iter().map(|e| (e.kind, e.payload)).collect();
+        let find = |kind: &str| stored.iter().find(|(k, _)| k == kind).map(|(_, p)| p.clone()).unwrap_or_else(|| panic!("{kind} not stored: {stored:?}"));
+        assert_eq!(find("feedback")["code"], 2);
+        assert_eq!(find("reaction")["code"], 3);
+        // The meeting log keeps them too, so a rebuilt database still has them.
+        let log = fs::read_to_string(log_dir.join(format!("{id}.jsonl"))).unwrap();
+        assert!(log.lines().any(|l| l.contains("\"kind\":\"feedback\"") && l.contains("\"type\":\"event\"") && l.contains("\"code\":2")), "{log}");
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn tracker_hand_flag_refresh_emits_only_changes() {

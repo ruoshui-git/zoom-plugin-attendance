@@ -51,7 +51,7 @@ describe("RecordDetail attendance filters", () => {
     meeting.set({ startedAt: '2026-01-01T10:00:00' } as any);
     recordEvents.set([
       { kind: 'users', at: 1, users: [{ userId: 7, name: '张伟' }, { userId: 8, name: '李明' }] },
-      { kind: 'feedback', seq: 2, at: new Date(2026, 0, 1, 10, 1).getTime(), userId: 7, type: 2 },
+      { type: 'event', kind: 'feedback', seq: 2, at: new Date(2026, 0, 1, 10, 1).getTime(), userId: 7, code: 2 },
       { kind: 'reaction', seq: 3, at: new Date(2026, 0, 1, 10, 2).getTime(), userId: 7, type: 2 },
       { kind: 'reaction', seq: 4, at: new Date(2026, 0, 1, 10, 3).getTime(), userId: 8, type: 1 },
     ] as any);
@@ -60,7 +60,8 @@ describe("RecordDetail attendance filters", () => {
     expect(container.textContent).toContain('应用连接前设置的反馈不可见');
     expect(container.textContent).toContain('张伟');
     expect(container.textContent).toContain('点赞');
-    expect(container.textContent).toContain('1');
+    expect(container.textContent).toContain('是: 1');
+    expect(container.textContent).not.toContain('undefined');
     expect(screen.getByLabelText('开始时间')).toBeTruthy();
     await fireEvent.input(screen.getByRole('textbox', { name: '搜索姓名或拼音' }), { target: { value: 'Zhang Wei' } });
     expect(screen.getByText('点赞')).toBeTruthy();

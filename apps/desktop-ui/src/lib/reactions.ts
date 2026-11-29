@@ -11,7 +11,9 @@ export function deriveReactionLog(events: any[], users: any[] = [], language: st
   return events.flatMap((event) => {
     if (event.kind === 'users') for (const user of event.users || []) names.set(String(user.userId), user.name || 'Unknown');
     if (!['feedback', 'reaction'].includes(event.kind)) return [];
-    const type = Number(event.type ?? event.payload?.type);
+    // `code` since 2026-11-29; older imported events may still carry a numeric `type`.
+    const legacy = typeof event.type === 'number' ? event.type : event.payload?.type;
+    const type = Number(event.code ?? event.payload?.code ?? legacy);
     const labels = event.kind === 'feedback' ? feedbackLabels : reactionLabels;
     if (!labels[type]) return [];
     const userId = String(event.userId ?? event.payload?.userId ?? '');

@@ -23,3 +23,14 @@ describe('reaction log helpers', () => {
     expect(yesSince(entries, 10)).toEqual([]);
   });
 });
+
+describe('reaction codes', () => {
+  it('reads the code field and ignores the event envelope type', () => {
+    const log = deriveReactionLog([
+      { kind: 'users', seq: 1, at: 1, users: [{ userId: 7, name: 'Ada' }] },
+      { type: 'event', kind: 'feedback', seq: 2, at: 10, userId: 7, code: 2 },
+      { type: 'event', kind: 'reaction', seq: 3, at: 11, userId: 7, code: 3 },
+    ]);
+    expect(log.map((e) => [e.name, e.kind, e.type])).toEqual([['Ada', 'feedback', 2], ['Ada', 'reaction', 3]]);
+  });
+});
