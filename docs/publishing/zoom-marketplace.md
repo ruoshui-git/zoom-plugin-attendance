@@ -248,7 +248,7 @@ no secrets in the repository. Before submission, run and keep the reports from:
 |---|---|
 | Vulnerability management policy | `review/pdf/vulnerability-management-policy.pdf` |
 | Security policy | `review/pdf/security-policy.pdf` |
-| Privacy policy | print https://www.attendflow.org/privacy to PDF after the `desktop-pages` branch is deployed (it has the `#desktop` section) |
+| Privacy policy | print https://www.attendflow.org/privacy to PDF after the next **Deploy public sites** run (it has the `#desktop` section) |
 | Data retention/protection policy | `review/pdf/data-retention-and-protection-policy.pdf` |
 | Incident management and response policy | `review/pdf/incident-response-policy.pdf` |
 | Infrastructure/dependency management policy | `review/pdf/infrastructure-and-dependency-management-policy.pdf` |
@@ -262,47 +262,36 @@ in `sast-dast-evidence.md` from the GitHub Security tab first.
 
 ## 4. Test plan (paste into "Test plan"; required on every submission)
 
-> **App type:** native Windows desktop application using the Zoom Plugin SDK.
-> **No AttendFlow account exists**; reviewers use their own Zoom account. No test
-> credentials are needed.
->
-> **Prerequisites**
-> - Windows 10/11 x64 with Zoom Workplace for Windows 7.0.2 or later, signed in with the
->   reviewer's Zoom account.
-> - A second participant (another device, or the Zoom web client in a browser) to join the test meeting.
->
-> **Install**
-> 1. Download: https://www.attendflow.org/downloads/AttendFlowDesktop-0.1.0-x64.zip
->    The zip is not yet code-signed; if Windows SmartScreen appears, click *More info* > *Run anyway*.
-> 2. Extract the zip and run `AttendFlowDesktop.exe` (no installation or admin rights needed).
->
-> **TC1: Authorization (production client ID)**
-> 1. The app opens with a "Sign in with Zoom" banner. Click **Sign in with Zoom**.
-> 2. The browser opens zoom.us/oauth/authorize for AttendFlow Desktop. Sign in with the same
->    account as Zoom Workplace and click **Allow**.
-> 3. Expected: the browser shows "Zoom sign-in complete. You can close this tab and return to AttendFlow Desktop."; the app's status
->    (bottom left) changes to **Connected to Zoom** within a few seconds.
->
-> **TC2: Attendance capture**
-> 1. Start a meeting in Zoom Workplace. Join it from the second device/web client as "Test Guest".
-> 2. Expected: the **Live** page shows the meeting and both participants with join times.
-> 3. Have "Test Guest" leave. Expected: the guest is shown as left with a leave time.
-> 4. End the meeting. Open **Records**: the meeting appears; open it to see the attendance
->    tab; click **Export** to save a CSV.
->
-> **TC3: Account mismatch (optional)**
-> Sign Zoom Workplace in with a different account while the app is signed in. Expected: the
-> app shows "Different Zoom accounts" / "The Zoom app did not respond" with guidance.
->
-> **TC4: Deauthorization and removal**
-> 1. In the app: **Settings** > **Sign out of Zoom** > confirm. Expected: "Signed out and
->    access removed"; status **Not signed in**; the app no longer appears under Zoom App
->    Marketplace > Manage > Added Apps.
-> 2. Alternatively remove the app from Marketplace > Manage > Added Apps while the app is
->    running. Expected: on its next connection attempt the app reports that the sign-in
->    expired and asks to sign in again.
-> 3. Uninstall: delete the extracted folder (zip) or uninstall from Windows Settings (Store).
->    Local data handling is described at https://docs.attendflow.org/desktop/install-use-remove/.
+The field allows 2000 characters; the text below is about 1830. Paste it as is (plain text).
+
+```text
+App type: native Windows desktop app using the Zoom Plugin SDK. There is no AttendFlow account; use your own Zoom account. No test credentials are needed.
+
+Prerequisites: Windows 10/11 x64; Zoom Workplace for Windows 7.0.2+ signed in with your Zoom account; a second participant (another device or the Zoom web client).
+
+Install
+1. Download https://www.attendflow.org/downloads/AttendFlowDesktop-0.1.0-x64.zip (not yet code-signed: if SmartScreen appears, click More info > Run anyway).
+2. Extract it and run AttendFlowDesktop.exe (no install or admin rights).
+
+TC1 Authorization
+1. Click "Sign in with Zoom" in the app's banner.
+2. In the browser, sign in with the Zoom Workplace account and click Allow.
+3. Expected: the browser shows "Zoom sign-in complete"; the app status (bottom left) shows "Connected to Zoom" within seconds.
+
+TC2 Attendance
+1. Start a meeting in Zoom Workplace; join from the second device as "Test Guest".
+2. Expected: the Live page lists both participants with join times.
+3. The guest leaves. Expected: shown as left, with a leave time.
+4. End the meeting. Records lists it; open it and click Export to save a CSV.
+
+TC3 Account mismatch (optional)
+Sign Zoom Workplace in with another account. Expected: the app shows "Different Zoom accounts" or "The Zoom app did not respond", with guidance.
+
+TC4 Deauthorization and removal
+1. Settings > Sign out of Zoom > confirm. Expected: "Signed out and access removed", status "Not signed in"; the app is gone from Marketplace > Manage > Added Apps.
+2. Or remove the app in Marketplace > Manage > Added Apps while it runs. Expected: on its next connection the app says the sign-in expired and asks you to sign in again.
+3. Uninstall: delete the extracted folder. Data handling: https://docs.attendflow.org/desktop/install-use-remove/
+```
 
 Optional but recommended: a 3-5 minute demo video following TC1-TC4 (Zoom calls it
 "highly helpful"). Upload it unlisted (e.g. YouTube) and link it in the test plan.
