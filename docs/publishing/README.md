@@ -23,8 +23,9 @@ Companion documents:
 | Production public client ID `_up3N0AUTXmUr5u0F74umg` built in by default | done (`scripts\package.ps1`) |
 | Launcher, icon, single instance, local-server hardening, zip + MSIX packaging | done |
 | Website `/desktop`, privacy `#desktop`, terms, support links; docs install/use/remove | done and deployed (2026-11-18) |
-| Website + docs: both versions explained, Desktop docs section (en/zh), privacy lists camera/mic, reactions and proof screenshots | done 2026-11-28 on zoom-tracker branch `desktop-docs-ci`, **not deployed yet** |
-| Website/docs auto-deploy on push to `main`, PR previews, Zoom App deploy on push to `production` | workflows on `desktop-docs-ci`; needs the one-time setup in zoom-tracker `dev-docs/deploying.md` |
+| Website + docs: both versions explained, Desktop docs section (en/zh), privacy lists camera/mic, reactions and proof screenshots | on zoom-tracker `main` (2026-11-28), **not deployed yet**: deploys automatically once the CI setup below is finished |
+| zoom-tracker is public | https://github.com/ruoshui-git/zoom-tracker (cleaned history, 2026-11-28); the old private repo is `ruoshui-git/zoom-tracker-archive` (keeps the full history, review package and raw recordings) |
+| Website/docs auto-deploy on push to `main`, PR previews, Zoom App deploy on push to `production` | workflows in place; done: variables `DESKTOP_DOWNLOADS_RELEASE`/`_FILES`, secret `FIREBASE_WEB_CONFIG_JS`, private repo `attendflow-downloads`. **Owner still:** `firebase init hosting:github` and the `DOWNLOADS_REPO_TOKEN` PAT (zoom-tracker `dev-docs/deploying.md`) |
 | Zoom account compliance (credit card / developer form) | done (owner, for AttendFlow) |
 | Microsoft Store developer account + identity verification | done (owner) |
 | Support hours/SLA | same wording as AttendFlow's support page (accepted in AttendFlow's review) |
@@ -63,8 +64,12 @@ Companion documents:
 
 ### Step 3: website
 - [x] Review/merge zoom-tracker branch `desktop-pages`; deployed.
-- [ ] Merge zoom-tracker `desktop-docs-ci` and finish its one-time CI setup
-      (`dev-docs/deploying.md` there). From then on a push to `main` deploys www/docs.
+- [x] zoom-tracker `desktop-docs-ci` merged; repo published as a new public repo.
+- [ ] Finish the one-time CI setup (`dev-docs/deploying.md` in zoom-tracker): run
+      `firebase init hosting:github` for `ruoshui-git/zoom-tracker` (then delete any workflow
+      files it generates), and store a fine-grained PAT (Contents: read-only on
+      `ruoshui-git/attendflow-downloads`) as secret `DOWNLOADS_REPO_TOKEN`. Then re-run
+      **Deploy public sites** in GitHub Actions.
 - [ ] Reviewer zip: the site is replaced on every deploy, so the zip no longer lives in
       `zoom-tracker\www\public\downloads\`. Run `.\scripts\publish-download.ps1`: it builds the
       zip, attaches it to the release `desktop-downloads` of the private repo
