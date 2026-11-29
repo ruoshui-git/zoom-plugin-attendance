@@ -22,11 +22,4 @@ p{position:absolute;left:64px;top:148px;font-size:19px;font-weight:400;opacity:.
 <div class="chip" id="chip"></div>
 <h1 id="h"></h1><p id="s"></p>
 <div class="shot"><div class="bar"><i></i><i></i><i></i><b>AttendFlow Desktop</b></div><img id="img"></div>
-<script>
-const q=new URLSearchParams(location.search);
-document.getElementById('h').textContent=q.get('h');
-document.getElementById('s').textContent=q.get('s');
-document.getElementById('chip').textContent=q.get('c')||'';
-if(!q.get('c'))document.getElementById('chip').remove();
-document.getElementById('img').src=q.get('img');
-</script></body></html>
+<!-- compose.mjs fills #h, #s, #chip and #img. --></body></html>

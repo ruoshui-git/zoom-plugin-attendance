@@ -17,8 +17,15 @@ const browser = await chromium.launch({ channel: 'msedge', headless: true });
 for (const scale of [1, 2]) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 780 }, deviceScaleFactor: scale });
   for (const [name, h, s, c] of items) {
-    const url = pathToFileURL(path.join(dir, 'frame.html')).href + '?' + new URLSearchParams({ h, s, c, img: `shots/${name}.png` });
-    await page.goto(url); await page.waitForLoadState('load'); await page.waitForTimeout(300);
+    await page.goto(pathToFileURL(path.join(dir, 'frame.html')).href);
+    await page.evaluate(({ h, s, c, img }) => {
+      document.getElementById('h').textContent = h;
+      document.getElementById('s').textContent = s;
+      document.getElementById('chip').textContent = c;
+      document.getElementById('img').src = img;
+    }, { h, s, c, img: `shots/${name}.png` });
+    await page.locator('#img').evaluate((img) => img.decode());
+    await page.waitForTimeout(200);
     await page.screenshot({ path: path.join(dir, 'out', `gallery-${name}${scale === 2 ? '@2x' : ''}.png`) });
   }
   await page.close();
