@@ -185,8 +185,10 @@ require the app's own Origin; one instance per user (second instance cannot bind
 (`%LOCALAPPDATA%\zoom-companion\captures`): protected by the Windows user
 profile's file permissions (and BitLocker if the user enables it); not separately encrypted.
 
-**Retention and deletion.** Data stays until the user deletes it (delete a record, which also deletes
-its screenshots; Settings > Clear Local Data deletes everything; uninstall + delete folder). Sign out revokes the grant. Documented at
+**Retention and deletion.** Data stays until the user deletes it (deleting a record also deletes its
+screenshots and its local event log; Settings > Clear Local Data deletes all records with their
+screenshots and logs, rosters, aliases and profiles, keeping only app settings such as language;
+uninstall + delete folder). Sign out revokes the grant. Documented at
 https://docs.attendflow.org/desktop/install-use-remove/.
 
 **Third parties / subprocessors.** None for the desktop app. (Microsoft Store distributes
