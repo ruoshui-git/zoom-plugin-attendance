@@ -29,8 +29,18 @@ Other options, for reference:
 
 1. **Register** at https://storedeveloper.microsoft.com (done, identity verified; no other
    verification is needed to submit an app).
-2. **Reserve the name** (fine to do now): Partner Center > Apps and games > New product > *MSIX or PWA app*
-   > "AttendFlow Desktop".
+2. **Reserve the names** (fine to do now):
+   - English (done): Partner Center > Apps and games > New product > *MSIX or PWA app*
+     > "AttendFlow Desktop".
+   - Chinese: the package's zh-CN display name is `出勤助手桌面版`
+     (`packaging/msix/Strings/zh-cn/resources.resw`), and every display name in the package
+     must be reserved for the same product. In Partner Center open **Apps and games** >
+     **AttendFlow Desktop** > **Product management** > **Manage app names** > **Reserve more
+     names**, enter `出勤助手桌面版`, **Check availability**, then **Reserve product name**.
+   - Reserved names not used in a submission expire after three months: submit to the Store
+     within three months of reserving, or reserve them again.
+   - In the submission's **Store listings**, add **Chinese (Simplified) zh-CN** and pick
+     `出勤助手桌面版` as its product name; the English listing uses "AttendFlow Desktop".
 3. **Copy the identity**: Product management > *Product identity*. You need
    `Package/Identity/Name`, `Package/Identity/Publisher` (`CN=...`) and
    `Package/Properties/PublisherDisplayName`.

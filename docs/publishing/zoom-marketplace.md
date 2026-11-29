@@ -65,9 +65,12 @@ Long version (if the review asks for detail):
 > **plugin_sdk:read:connection_meta**: required by the Zoom Plugin SDK. The app passes
 > the user's access token to `StartToolSuiteAuth`, which lets Zoom Workplace verify that
 > the user signed in to AttendFlow Desktop is the same user signed in to the Zoom client
-> before it opens the local IPC connection. The app reads the in-meeting participant list
-> and join/leave events through that connection to record attendance. It calls no Zoom
-> REST APIs and requests no other scopes.
+> before it opens the local IPC connection. Through that connection the app reads the
+> in-meeting participant list, join/leave events, each participant's camera/microphone
+> state, raised hands, emoji reactions and nonverbal feedback to record attendance. When
+> the user clicks "Capture proof" (experimental), it also switches the user's own meeting
+> view to gallery and pages through it with the SDK's view functions, then restores the
+> view. It calls no Zoom REST APIs and requests no other scopes.
 >
 > **How to test:** sign in with Zoom from the app, then join a meeting in Zoom Workplace
 > with the same account; the Live page lists participants within a few seconds.
@@ -109,6 +112,12 @@ Drive, Dropbox, etc.).
 >   roster names, with aliases remembered for next time.
 > - Meeting profiles: late and return thresholds per class or team.
 > - Records: one record per meeting, with entry/exit history, raise-hand captures and name changes.
+> - Camera and microphone: minutes with camera on, unmute count and minutes, per person.
+> - Reactions and nonverbal feedback per person, with a "Yes" tally for quick check-ins.
+> - Compact always-on-top window next to Zoom.
+> - Proof screenshots (experimental): on your click, screenshots of your own Zoom meeting
+>   window, saved with the participant list. They stay on your computer.
+> - Import from the AttendFlow Zoom App (backups, presets, records).
 > - Export to CSV or JSON. English and Simplified Chinese.
 >
 > **Privacy by design**
@@ -120,8 +129,9 @@ Drive, Dropbox, etc.).
 > **Requirements:** Windows 10 or 11 (64-bit), Zoom Workplace for Windows 7.0.2 or later,
 > signed in with the same Zoom account you use for AttendFlow Desktop.
 >
-> Please make sure meeting participants are informed that attendance is recorded, as
-> required by your organization and local law.
+> Please make sure meeting participants are informed that attendance is recorded (and that
+> screenshots may be taken, if you use proof screenshots), as required by your organization
+> and local law.
 
 ### Gallery (2-3 images, 1200 x 780 px)
 
@@ -148,8 +158,11 @@ database (`%LOCALAPPDATA%\zoom-companion\data.db`) -> UI on 127.0.0.1. The only 
 network traffic is to `https://zoom.us/oauth/{authorize,token,revoke}`.
 
 **Data collected.** Meeting number and topic; participants' display names, Zoom user
-IDs, host/co-host/waiting-room flags, raised hands, join/leave timestamps; user-entered
-rosters, aliases and settings; local diagnostic logs. None of it is transmitted to the
+IDs, host/co-host/waiting-room flags, raised hands, join/leave timestamps, camera on/off
+and microphone mute state and audio type, emoji reactions and nonverbal feedback; proof
+screenshots the user captures on demand (images of the user's own Zoom meeting window,
+which can show participants' video) with the participant list at that moment;
+user-entered rosters, aliases and settings; local diagnostic logs. None of it is transmitted to the
 developer or third parties.
 
 **Use of Zoom data.** Only to compute and display attendance for the signed-in user's
@@ -168,11 +181,12 @@ is handled by Zoom's SDK. The local UI server listens on the loopback interface 
 (CSRF) and foreign `Host` headers (DNS rebinding); state-changing account endpoints
 require the app's own Origin; one instance per user (second instance cannot bind).
 
-**Encryption at rest.** Tokens: DPAPI. Attendance database: protected by the Windows user
+**Encryption at rest.** Tokens: DPAPI. Attendance database and proof screenshots
+(`%LOCALAPPDATA%\zoom-companion\captures`): protected by the Windows user
 profile's file permissions (and BitLocker if the user enables it); not separately encrypted.
 
-**Retention and deletion.** Data stays until the user deletes it (Settings > Clear local
-records; uninstall + delete folder). Sign out revokes the grant. Documented at
+**Retention and deletion.** Data stays until the user deletes it (delete a record, which also deletes
+its screenshots; Settings > Clear Local Data deletes everything; uninstall + delete folder). Sign out revokes the grant. Documented at
 https://docs.attendflow.org/desktop/install-use-remove/.
 
 **Third parties / subprocessors.** None for the desktop app. (Microsoft Store distributes
@@ -201,7 +215,9 @@ no secrets in the repository. Before submission, run and keep the reports from:
 >   Code + PKCE (S256) as a public client. Only scope: plugin_sdk:read:connection_meta.
 >   No Zoom REST APIs, webhooks or Zoom Apps SDK.
 > - Windows APIs: DPAPI (CryptProtectData) for token encryption, Microsoft Edge WebView2
->   for the app window, ShellExecute to open the system browser for sign-in.
+>   for the app window, ShellExecute to open the system browser for sign-in, Windows
+>   Graphics Capture (Direct3D 11) to screenshot the user's own Zoom meeting window only when
+>   the user clicks "Capture proof" (experimental; images stay on the computer).
 > - Rust libraries: tokio and axum (local HTTP/WebSocket server bound to 127.0.0.1),
 >   ureq with rustls (HTTPS/TLS 1.2+ to zoom.us), rusqlite with bundled SQLite (local
 >   storage), wry/tao (WebView2 window), serde, sha2/base64/getrandom (PKCE), url, chrono,

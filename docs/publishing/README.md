@@ -22,7 +22,9 @@ Companion documents:
 | In-app sign-in/sign-out (revokes at Zoom), status banner, removal detection | done (`release-prep`) |
 | Production public client ID `_up3N0AUTXmUr5u0F74umg` built in by default | done (`scripts\package.ps1`) |
 | Launcher, icon, single instance, local-server hardening, zip + MSIX packaging | done |
-| Website `/desktop`, privacy `#desktop`, terms, support links; docs install/use/remove | done (zoom-tracker `desktop-pages`, not deployed) |
+| Website `/desktop`, privacy `#desktop`, terms, support links; docs install/use/remove | done and deployed (2026-11-18) |
+| Website + docs: both versions explained, Desktop docs section (en/zh), privacy lists camera/mic, reactions and proof screenshots | done 2026-11-28 on zoom-tracker branch `desktop-docs-ci`, **not deployed yet** |
+| Website/docs auto-deploy on push to `main`, PR previews, Zoom App deploy on push to `production` | workflows on `desktop-docs-ci`; needs the one-time setup in zoom-tracker `dev-docs/deploying.md` |
 | Zoom account compliance (credit card / developer form) | done (owner, for AttendFlow) |
 | Microsoft Store developer account + identity verification | done (owner) |
 | Support hours/SLA | same wording as AttendFlow's support page (accepted in AttendFlow's review) |
@@ -60,15 +62,26 @@ Companion documents:
    or signed in as a different user).
 
 ### Step 3: website
-- [x] Review/merge zoom-tracker branch `desktop-pages`.
-- [x] Copy `dist\AttendFlowDesktop-<ver>-x64.zip` to `zoom-tracker\www\public\downloads\`
-      (git-ignored). Keep `desktopZipUrl` empty in `www/src/lib/desktop.ts` so the public page
-      does not offer it before approval; give reviewers the direct URL
-      `https://www.attendflow.org/downloads/AttendFlowDesktop-<ver>-x64.zip` in the test plan.
-- [x] Deploy: `firebase deploy --only hosting:www,hosting:docs` (from `zoom-tracker`).
+- [x] Review/merge zoom-tracker branch `desktop-pages`; deployed.
+- [ ] Merge zoom-tracker `desktop-docs-ci` and finish its one-time CI setup
+      (`dev-docs/deploying.md` there). From then on a push to `main` deploys www/docs.
+- [ ] Reviewer zip: the site is replaced on every deploy, so the zip no longer lives in
+      `zoom-tracker\www\public\downloads\`. Run `.\scripts\publish-download.ps1`: it builds the
+      zip, attaches it to the release `desktop-downloads` of the private repo
+      `ruoshui-git/attendflow-downloads`, and starts the website deploy, which copies it to
+      `https://www.attendflow.org/downloads/AttendFlowDesktop-<ver>-x64.zip` (same URL as before).
+      Keep `desktopZipUrl` empty in `www/src/lib/desktop.ts` until approval.
+- [ ] After the deploy, print https://www.attendflow.org/privacy to PDF again for the
+      Technical Design upload (the `#desktop` section changed).
 
 ### Step 4: submit to Zoom
 - [x] Listing, URLs, technical design, scope justification and test plan from `zoom-marketplace.md`.
+- [ ] Update the text that changed on 2026-11-28 (long description, scope justification,
+      data collected, tech stack, retention) and re-upload the re-exported
+      `review/pdf/data-retention-and-protection-policy.pdf`.
+- [ ] "Listed in other app stores": leave empty or answer "Not yet; Microsoft Store listing
+      planned after Marketplace approval". Do not paste the reserved Store link: it does not
+      work until the Store listing is published.
 - [x] Security evidence: GitHub code scanning / Dependabot results once the repo is public
       (as you did for AttendFlow), plus `cargo audit` and `pnpm audit` output.
 - [ ] Optional: 3-5 minute demo video of the test plan (unlisted link).
@@ -87,5 +100,7 @@ Client software development kits"). Findings:
 
 ### Step 6: Microsoft Store (after Zoom approval)
 Upload the **MSIX** (not an EXE/MSI installer): see [microsoft-store.md](microsoft-store.md).
-Reserve the Chinese display name `出勤助手桌面版` in Partner Center for the zh-CN listing; otherwise, Store certification rejects the package.
+Reserve the Chinese display name `出勤助手桌面版` in Partner Center (steps in
+[microsoft-store.md](microsoft-store.md), step 2): the package declares it as its zh-CN name,
+and Store certification rejects a package whose display names are not reserved.
 Then set `desktopStoreUrl` in `www/src/lib/desktop.ts` and redeploy.
