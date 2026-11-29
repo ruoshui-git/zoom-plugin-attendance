@@ -133,15 +133,16 @@ Drive, Dropbox, etc.).
 > screenshots may be taken, if you use proof screenshots), as required by your organization
 > and local law.
 
-### Gallery (2-3 images, 1200 x 780 px)
+### Gallery (1200 x 780 px)
 
-1. Live page during a meeting (roster mode, a few participants present, one left).
-2. Records list + record detail (attendance tab).
-3. Sign-in banner (first run), or Name Matching.
+Ready in `docs/publishing/gallery/` (fictional class data; how to regenerate: its README):
 
-Capture them with the fake meeting: `zoom-companion serve --fake --port 47820`, open
-`http://127.0.0.1:47820/`, click Settings > Load example data (or run
-`apps/desktop-ui/scripts/screenshots.mjs`), then crop/resize to 1200 x 780.
+1. `gallery-1-live.png`: "Attendance that takes itself" (Live page, roster mode).
+2. `gallery-2-records.png`: "Every class becomes a record" (Records list).
+3. `gallery-3-reactions.png`: "Quick check-ins with Zoom reactions" (record detail).
+4. `gallery-4-aliases.png`: "Zoom names matched to your roster" (Name Matching).
+
+Upload them in this order. The `@2x` copies (2400 x 1560) are for the Microsoft Store listing.
 
 ---
 
