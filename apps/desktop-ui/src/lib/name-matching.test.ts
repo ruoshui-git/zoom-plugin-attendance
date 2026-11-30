@@ -41,6 +41,16 @@ describe('rename review', () => {
     expect(getPendingMatchingIds(rows, changes, [], people, [])).toEqual(new Set(['p1']));
   });
 
+  it('uses the bare participant id for engine rows with prefixed entity ids', () => {
+    // The engine gives unmatched rows `participant:<id>` and split rows `<id>:<personId>`.
+    const changes = [rename('张三')];
+    const rows = [{ entityId: 'participant:p1', sessionParticipantId: 'p1', matchStatus: 'unmatched' }];
+    expect(getPendingMatchingIds(rows, changes, [], people, [])).toEqual(new Set(['p1']));
+    const split = [{ entityId: 'p1:1', sessionParticipantId: 'p1', matchStatus: 'split', personId: 1, splitPersonIds: [1, 2] }];
+    expect(getRenameReviewIds(changes, split, [], people, [])).toEqual(new Set());
+    expect(getPendingMatchingIds(rows, changes, [{ sessionParticipantId: 'participant:p1', action: 'guest' }], people, [])).toEqual(new Set());
+  });
+
   it('does not review a rename that still matches person A by pinyin', () => {
     expect(getRenameReviewIds([rename('张三')], [row('matched', 1)], [], people, [])).toEqual(new Set());
   });

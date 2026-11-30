@@ -47,18 +47,19 @@ export function getNameCandidates(name: string, roster: RosterCandidate[], alias
 }
 
 const resolvingActions = ['match', 'guest', 'split', 'name_change_keep_match'];
-const participantId = (value: any) => value?.entityId || value?.sessionParticipantId || '';
+/** Session participant id without the engine's row prefixes (unmatched rows are `participant:<id>`, guests `guest:<id>`, split rows `<id>:<personId>`). */
+export const bareParticipantId = (value: any) => String(value?.sessionParticipantId || value?.entityId || '').replace(/^(participant|guest):/, '');
 const previousName = (event: any) => event?.previousScreenName || event?.previous_screen_name || '';
 
 export function getRenameReviewIds(nameChanges: any[], rows: any[], decisions: any[], roster: RosterCandidate[], aliases: { zoomName?: string; alias?: string; personId: number }[]): Set<string> {
   const eventsByParticipant = new Map<string, any[]>();
   for (const event of nameChanges || []) {
-    const id = event?.entityId || event?.sessionParticipantId;
+    const id = bareParticipantId(event);
     if (id) eventsByParticipant.set(id, [...(eventsByParticipant.get(id) || []), event]);
   }
   const currentByParticipant = new Map<string, Set<number>>();
   for (const row of rows || []) {
-    const id = participantId(row);
+    const id = bareParticipantId(row);
     if (!id) continue;
     const ids = currentByParticipant.get(id) || new Set<number>();
     if (row.personId != null) ids.add(Number(row.personId));
@@ -67,7 +68,7 @@ export function getRenameReviewIds(nameChanges: any[], rows: any[], decisions: a
   }
   const reviewed = new Set<string>();
   for (const [id, events] of eventsByParticipant) {
-    if ((decisions || []).some((decision) => (decision.entityId || decision.sessionParticipantId) === id && resolvingActions.includes(decision.action))) continue;
+    if ((decisions || []).some((decision) => bareParticipantId(decision) === id && resolvingActions.includes(decision.action))) continue;
     const first = events.slice().sort((a, b) => Date.parse(a.timestamp || a.at || '') - Date.parse(b.timestamp || b.at || ''))[0];
     const previousIds = getNameCandidates(previousName(first), roster, aliases).map((person) => person.personId);
     const currentIds = currentByParticipant.get(id) || new Set<number>();
@@ -79,8 +80,8 @@ export function getRenameReviewIds(nameChanges: any[], rows: any[], decisions: a
 export function getPendingMatchingIds(rows: any[], nameChanges: any[], decisions: any[], roster: RosterCandidate[], aliases: { zoomName?: string; alias?: string; personId: number }[]): Set<string> {
   const pending = new Set<string>();
   for (const row of rows || []) {
-    const id = participantId(row);
-    if (id && row.matchStatus === 'unmatched' && !(decisions || []).some((decision) => (decision.entityId || decision.sessionParticipantId) === id && resolvingActions.includes(decision.action))) pending.add(id);
+    const id = bareParticipantId(row);
+    if (id && row.matchStatus === 'unmatched' && !(decisions || []).some((decision) => bareParticipantId(decision) === id && resolvingActions.includes(decision.action))) pending.add(id);
   }
   for (const id of getRenameReviewIds(nameChanges, rows, decisions, roster, aliases)) pending.add(id);
   return pending;

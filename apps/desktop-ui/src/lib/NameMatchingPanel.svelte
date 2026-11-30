@@ -2,7 +2,7 @@
   import Tooltip from "./common/Tooltip.svelte";
  import RosterPicker from './common/RosterPicker.svelte';
  import { toast } from './toast';
- import { getNameCandidates,getSharedNameSplitCandidates,getSplitSuggestionsForZoomName,getPendingMatchingIds,getRenameReviewIds } from './name-matching';
+ import { getNameCandidates,getSharedNameSplitCandidates,getSplitSuggestionsForZoomName,getPendingMatchingIds,getRenameReviewIds,bareParticipantId } from './name-matching';
  export let rows:any[]=[]; export let decisions:any[]=[]; export let roster:any[]=[]; export let aliases:any[]=[]; export let nameChanges:any[]=[]; export let language='en'; export let readOnly=false;
  export let onDecision:(decision:any)=>Promise<void>=async()=>{}; export let onRevert:(id:string)=>Promise<void>=async()=>{};
  let expanded=new Set<string>(); let selected:Record<string,number|undefined>={}; let splitIds:Record<string,number[]>={}; let busy='';
@@ -10,9 +10,9 @@
  const norm=(s:string)=>s.toLocaleLowerCase().replace(/[\s\p{P}\p{S}\u3000]/gu,'');
  const label=(r:any)=>r.zoomName||r.screenName||r.nextScreenName||'—'; const idOf=(r:any)=>r.entityId||r.sessionParticipantId||'';
  $: pendingIds=getPendingMatchingIds(rows,nameChanges,decisions,roster,aliases);
- $: pending=Array.from(new Map(rows.filter(r=>r.matchStatus==='unmatched'&&pendingIds.has(idOf(r))).map(r=>[idOf(r),r])).values());
+ $: pending=Array.from(new Map(rows.filter(r=>r.matchStatus==='unmatched'&&pendingIds.has(bareParticipantId(r))).map(r=>[idOf(r),r])).values());
  $: renameReviewIds=getRenameReviewIds(nameChanges,rows,decisions,roster,aliases);
- $: renamed=(()=>{const by=new Map<string,any[]>();for(const c of nameChanges){const id=c.entityId||c.sessionParticipantId;if(!id||!renameReviewIds.has(id))continue;by.set(id,[...(by.get(id)||[]),c]);}return [...by].map(([id,cs])=>{const ordered=cs.slice().sort((a,b)=>Date.parse(a.timestamp||a.at||'')-Date.parse(b.timestamp||b.at||''));return {...ordered[ordered.length-1],previousScreenName:ordered[0].previousScreenName||ordered[0].previous_screen_name,nextScreenName:ordered[ordered.length-1].nextScreenName||ordered[ordered.length-1].next_screen_name,entityId:id,sessionParticipantId:id};});})();
+ $: renamed=(()=>{const by=new Map<string,any[]>();for(const c of nameChanges){const id=bareParticipantId(c);if(!id||!renameReviewIds.has(id))continue;by.set(id,[...(by.get(id)||[]),c]);}return [...by].map(([id,cs])=>{const ordered=cs.slice().sort((a,b)=>Date.parse(a.timestamp||a.at||'')-Date.parse(b.timestamp||b.at||''));return {...ordered[ordered.length-1],previousScreenName:ordered[0].previousScreenName||ordered[0].previous_screen_name,nextScreenName:ordered[ordered.length-1].nextScreenName||ordered[ordered.length-1].next_screen_name,entityId:id,sessionParticipantId:id};});})();
  function suggestions(r:any){const shared=getSharedNameSplitCandidates(label(r),roster);const historical=getSplitSuggestionsForZoomName(label(r),decisions,roster);return shared.length>=2?shared:historical.length>=2?historical:[];}
  function candidates(r:any){return getNameCandidates(label(r),roster,aliases);}
  function currentMatch(r:any){const prior=aliases.find(a=>norm(a.zoomName||a.alias||'')===norm(r.previousScreenName||''));return r.personId?`matched · ${r.canonicalName||roster.find(p=>Number(p.personId)===Number(r.personId))?.canonicalName||r.personId}`:prior?`matched · ${roster.find(p=>Number(p.personId)===Number(prior.personId))?.canonicalName||prior.personId}`:'unmatched';}
