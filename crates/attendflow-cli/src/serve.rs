@@ -3721,6 +3721,13 @@ async fn api_put_state(
         Err(e) => api_error(e),
     }
 }
+/// Session participant id without the legacy `participant:` / `guest:` row prefixes.
+fn bare_participant_id(id: &str) -> &str {
+    id.strip_prefix("participant:")
+        .or_else(|| id.strip_prefix("guest:"))
+        .unwrap_or(id)
+}
+
 async fn api_reconciliation_decision(
     State(a): State<App>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -3840,7 +3847,12 @@ async fn api_reconciliation_decision(
             }
             _ => {}
         }
-        decisions.retain(|d| d["sessionParticipantId"] != parsed.session_participant_id);
+        // Older builds saved unmatched rows as `participant:<id>` / `guest:<id>`; replace those
+        // too, or reverting the new decision would bring the old one back.
+        let target = bare_participant_id(&parsed.session_participant_id);
+        decisions.retain(|d| {
+            bare_participant_id(d["sessionParticipantId"].as_str().unwrap_or("")) != target
+        });
         decisions.push(json!(parsed));
         let put = a.store.put_state_and_doc_atomic(
             &id,
@@ -5255,6 +5267,55 @@ async fn backup_import_revision_conflict_and_state_notification() {
         .unwrap();
     assert_eq!(update["type"], "record_updated");
     assert_eq!(update["instanceId"], "m1");
+}
+
+#[tokio::test]
+async fn reconciliation_decision_replaces_a_legacy_prefixed_decision() {
+    use tower::ServiceExt;
+    let store = Arc::new(
+        Store::open(std::env::temp_dir().join(format!("zc-reconcile-legacy-{}.db", now()))).unwrap(),
+    );
+    store.upsert_meeting(&json!({"instanceId":"rec-2","meetingNumber":"1","topic":"Demo","startedAt":1,"isHost":false}),None,1).unwrap();
+    let app = App {
+        proof: Default::default(),
+        tx: broadcast::channel(8).0,
+        tracker: Arc::new(Mutex::new(Tracker::default())),
+        session: Arc::new(Mutex::new(None)),
+        shutdown: Arc::new(AtomicBool::new(false)),
+        port: 47812,
+        allowed: vec![],
+        ui: None,
+        log_dir: std::env::temp_dir(),
+        store: store.clone(),
+        provider: Arc::new(StubRecordProvider),
+        record_updates: Arc::new(Mutex::new(Default::default())),
+        link: Default::default(),
+    };
+    let api = Router::new()
+        .route(
+            "/api/meetings/:id/reconciliation",
+            post(api_reconciliation_decision),
+        )
+        .with_state(app);
+    let legacy = json!({"id":"old","sessionParticipantId":"participant:p9","zoomName":"Nick","zoomNameAtDecision":"Nick","action":"guest","createdAt":"2026-11-17T00:00:00Z"});
+    let fresh = json!({"id":"new","sessionParticipantId":"p9","zoomName":"Nick","zoomNameAtDecision":"Nick","action":"guest","createdAt":"2026-11-18T00:00:00Z"});
+    let body = json!({"revision":0,"aliasesRevision":0,"value":{"mode":"roster","reconciliationDecisions":[legacy]},"decision":fresh});
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/meetings/rec-2/reconciliation")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let res = api.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let decisions = store.get_state("rec-2").unwrap().1["reconciliationDecisions"].clone();
+    let ids: Vec<&str> = decisions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["new"], "the legacy `participant:` decision must be replaced");
 }
 
 #[tokio::test]
