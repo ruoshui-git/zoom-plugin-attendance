@@ -62,6 +62,8 @@ describe("action feedback (busy states and toasts)", () => {
   it("a record cleanup failure shows the local files warning", async () => {
     const fetchMock = vi.fn(async (url: string, init?: any) => {
       if (String(url).includes("/api/records/delete")) return new Response(JSON.stringify({ deleted: 1, cleanupErrors: [{ instanceId: "m1", message: "locked" }] }), { status: 200 });
+      // The refresh after a delete reads the meeting list, which is an array.
+      if (String(url).endsWith("/api/meetings")) return new Response("[]", { status: 200 });
       return new Response("{}", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
