@@ -275,7 +275,44 @@ describe("LiveAttendanceView", () => {
     const badgeRows = Array.from(container.querySelectorAll("tbody tr")).map((tr) => Array.from(tr.querySelectorAll(".badges > *")).map((b) => b.textContent?.trim()));
     expect(badgeRows[0]).toEqual(["Full Present"]);
     expect(badgeRows[1]).toEqual(["Left Early", "Late", "Seen"]);
-    expect(container.querySelector("thead button")).toBeNull();
+    expect(container.querySelector('th[data-col="status"] button')).toBeNull();
+  });
+
+  it("sorts by Minutes Present and keeps the header and panel direction in sync", async () => {
+    localStorage.removeItem("attendflow.liveColumns.v1");
+    const { container } = render(LiveAttendanceView, { view: "status", record: { rows: [
+      { canonicalName: "Ada", currentStatus: "present", totalPresenceMinutes: 5, firstJoinAt: "2026-01-01T10:05:00Z" },
+      { canonicalName: "Zoe", currentStatus: "late", totalPresenceMinutes: 20, firstJoinAt: "2026-01-01T10:00:00Z" },
+    ] } });
+    const names = () => Array.from(container.querySelectorAll("tbody .participant-name b"), (name) => name.textContent);
+    const minutes = screen.getByRole("button", { name: "Minutes Present" });
+    const header = minutes.closest("th")!;
+    const nameHeader = container.querySelector('th[data-col="name"]')!;
+    expect(names()).toEqual(["Ada", "Zoe"]);
+    expect(header.getAttribute("aria-sort")).toBe("none");
+    expect(minutes.textContent).toContain("↕");
+
+    await fireEvent.click(minutes);
+    expect(names()).toEqual(["Zoe", "Ada"]);
+    expect(header.getAttribute("aria-sort")).toBe("descending");
+    expect(nameHeader.getAttribute("aria-sort")).toBe("none");
+    expect(screen.getByRole("button", { name: /Minutes ↓/ }).textContent).toBe("Minutes ↓");
+
+    await fireEvent.click(minutes);
+    expect(names()).toEqual(["Ada", "Zoe"]);
+    expect(header.getAttribute("aria-sort")).toBe("ascending");
+    await fireEvent.click(screen.getByRole("button", { name: /Minutes ↑/ }));
+    expect(names()).toEqual(["Zoe", "Ada"]);
+    expect(header.getAttribute("aria-sort")).toBe("descending");
+
+    const firstJoin = screen.getByRole("button", { name: "First join" });
+    await fireEvent.click(firstJoin);
+    expect(names()).toEqual(["Zoe", "Ada"]);
+    expect(firstJoin.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+    await fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
+    expect(names()).toEqual(["Ada", "Zoe"]);
+    expect(nameHeader.getAttribute("aria-sort")).toBe("ascending");
+    expect(screen.getByRole("button", { name: "Toggle name sort direction" }).textContent).toBe("A→Z");
   });
 
   it("renders late rules using the computed meeting time for positive and negative offsets", () => {

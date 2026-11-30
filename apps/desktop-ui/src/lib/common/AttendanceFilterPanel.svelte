@@ -2,7 +2,7 @@
   import { onDestroy, tick } from "svelte";
   import { settings } from "../stores";
   import { filterRowsByTag } from "../record-tools";
-  import { applyFilterDragEnd, createFilterDropScheduler, filterDragList, filterSortableId, sortGroupsByProfilePatterns, sortAttendanceRows, rowMatchesSearch, cameraKey } from "../attendance-filters";
+  import { applyFilterDragEnd, createFilterDropScheduler, filterDragList, filterSortableId, sortGroupsByProfilePatterns, sortAttendanceRows, rowMatchesSearch, cameraKey, type AttendanceSort, type AttendanceSortKey } from "../attendance-filters";
   import { groupKey } from "../group-label";
   import { DragDropProvider, DragOverlay, getDragDropManager, PointerSensor } from "@dnd-kit/svelte";
   import { createDeepSignal } from "@dnd-kit/svelte/utilities";
@@ -10,6 +10,7 @@
   import { createSortable } from "@dnd-kit/svelte/sortable";
   import { move } from "@dnd-kit/helpers";
   import Tooltip from "./Tooltip.svelte";
+  import ToggleSwitch from "./ToggleSwitch.svelte";
   export let rows: any[] = [];
   export let roster: any[] = [];
   export let configGroups: string[] = [];
@@ -23,12 +24,15 @@
   export let generatePinyin = false;
   export let onRows: (rows: any[]) => void = () => {};
   export let onActiveFilterChange: (filter: string) => void = () => {};
+  export let onSortChange: (sort: AttendanceSort) => void = () => {};
+  let sortKey: AttendanceSortKey = 'name';
+  let disabledSections: string[] = [];
   let filterOpen = initiallyOpen, appliedFilterDefault = !initiallyOpen;
   let sectionOrder = ["expectation", "group", "camera"], expectationOrder = ["expected", "unexpected"], groupOrder: string[] = [], cameraOrder = ["on", "off", "unknown"], selectedCamera = ["on", "off", "unknown"];
   let groupNames: string[] = [], lastProfileOrderKey = "", expectations = ["expected", "unexpected"], selectedGroups: string[] = [];
   let expectationOpen = true, groupOpen = true, cameraOpen = true, search = "";
   const sensors = [PointerSensor.configure({ activationConstraints: [new PointerActivationConstraints.Distance({ value: 5 })] })];
-  const t = (zh: string, en: string) => language.startsWith("zh") ? zh : en;
+  $: t = (zh: string, en: string) => language.startsWith("zh") ? zh : en;
   const cameraLabel = (key: string) => key === 'on' ? (cameraBasis === 'now' ? t('摄像头开','Camera on') : t('开过摄像头','Turned on')) : key === 'off' ? (cameraBasis === 'now' ? t('摄像头关','Camera off') : t('从未开启','Never on')) : t('无数据','No data');
   $: rosterMode = mode === "roster" && roster.length > 0;
   $: groupNames = [...new Set<string>([...configGroups.map(groupKey), ...roster.map((p: any) => groupKey(p.group))])];
@@ -38,8 +42,14 @@
   $: if (!groupOrder.length || groupOrder.some((g) => !groupNames.includes(g))) { groupOrder = [...groupOrder.filter((g) => groupNames.includes(g)), ...profileGroupOrder.filter((g) => !groupOrder.includes(g))]; selectedGroups = [...selectedGroups.filter((g) => groupNames.includes(g)), ...groupNames.filter((g) => !selectedGroups.includes(g))]; }
   $: if (groupNames.length && !selectedGroups.length) selectedGroups = [...groupNames];
   $: if ($settings.filterDefaultsClosed !== appliedFilterDefault) { appliedFilterDefault = $settings.filterDefaultsClosed; filterOpen = !$settings.filterDefaultsClosed; }
-  $: sortedRows = sortAttendanceRows(rows, { sectionOrder: visibleSections, groups: groupOrder, expectations: expectationOrder, cameras: cameraOrder, selectedGroups, selectedExpectations: expectations, selectedCameras: selectedCamera, cameraBasis, generatePinyin, ascending });
-  $: filteredRows = filterRowsByTag(sortedRows, activeFilter).filter((r: any) => selectedCamera.includes(cameraKey(r, cameraBasis)) && (!rosterMode || selectedGroups.includes(groupKey(r.group))) && (!rosterMode || expectations.includes(r.isExpected === false ? "unexpected" : "expected")) && rowMatchesSearch(r, search));
+  $: sort = { key: sortKey, ascending };
+  $: onSortChange(sort);
+  $: sortedRows = sortAttendanceRows(rows, { sectionOrder: visibleSections, disabledSections, groups: groupOrder, expectations: expectationOrder, cameras: cameraOrder, selectedGroups, selectedExpectations: expectations, selectedCameras: selectedCamera, cameraBasis, generatePinyin, sort });
+  $: filteredRows = filterRowsByTag(sortedRows, activeFilter).filter((r: any) =>
+    (disabledSections.includes('camera') || selectedCamera.includes(cameraKey(r, cameraBasis))) &&
+    (!rosterMode || disabledSections.includes('group') || selectedGroups.includes(groupKey(r.group))) &&
+    (!rosterMode || disabledSections.includes('expectation') || expectations.includes(r.isExpected === false ? "unexpected" : "expected")) &&
+    rowMatchesSearch(r, search));
   $: onRows(filteredRows);
   let dropVersions: Record<string, number> = { section: 0, group: 0, expectation: 0, camera: 0 };
   let filterBody: HTMLDivElement;
@@ -90,8 +100,11 @@
   // Roster mode shows scope (when anyone is out of scope), groups and camera; generic mode only camera.
   $: visibleSections = sectionOrder.filter((section) => section === "camera" || (rosterMode && (section !== "expectation" || rows.some((row: any) => row.isExpected === false))));
   $: cameraCounts = rows.reduce((counts: Record<string, number>, row: any) => { const key = cameraKey(row, cameraBasis); counts[key] = (counts[key] || 0) + 1; return counts; }, {});
-  $: sectionSummaries = visibleSections.map((section) => `${sectionTitle(section)} ${section === 'group' ? `${selectedGroups.length}/${groupNames.length}` : section === 'camera' ? `${selectedCamera.length}/3` : `${expectations.length}/2`}`);
-  const sectionTitle = (section: string) => section === "group" ? t("分组筛选", "Groups") : section === "camera" ? t("摄像头筛选", "Camera") : t("范围筛选", "Roster Scope");
+  $: sectionSummaries = visibleSections.map((section) => `${sectionTitle(section)} ${disabledSections.includes(section) ? t('已停用', 'Off') : section === 'group' ? `${selectedGroups.length}/${groupNames.length}` : section === 'camera' ? `${selectedCamera.length}/3` : `${expectations.length}/2`}`);
+  $: sectionTitle = (section: string) => section === "group" ? t("分组筛选", "Groups") : section === "camera" ? t("摄像头筛选", "Camera") : t("范围筛选", "Roster Scope");
+  $: sortLabels = { firstJoin: t('首次加入', 'First join'), lastSeen: t('最后进入/退出', 'Last entry/exit'), minutes: t('在线分钟', 'Minutes') };
+  $: sortButtonLabel = sortKey === 'name' ? (ascending ? 'A→Z' : 'Z→A') : `${sortLabels[sortKey]} ${ascending ? '↑' : '↓'}`;
+  $: sortTooltip = sortKey === 'name' ? t('切换姓名排序方向', 'Toggle name sort direction') : t('切换排序方向', 'Toggle sort direction');
   const chipLabel = (section: string, value: string, counts: Record<string, number>) => section === 'camera'
     ? `${cameraLabel(value)} · ${counts[value] || 0}`
     : section === 'expectation' ? (value === 'expected' ? t('应到成员','Expected Roster') : t('范围外成员','Unexpected Roster')) : value;
@@ -112,8 +125,18 @@
   }
   $: sectionOpen = (section: string) => section === "group" ? groupOpen : section === "camera" ? cameraOpen : expectationOpen;
   function toggleSection(section: string) { if (section === "group") groupOpen = !groupOpen; else if (section === "camera") cameraOpen = !cameraOpen; else expectationOpen = !expectationOpen; }
+  function isSectionDisabled(section: string) {
+    return disabledSections.includes(section);
+  }
+  function setSectionEnabled(section: string, enabled: boolean) {
+    disabledSections = enabled ? disabledSections.filter((item) => item !== section) : [...disabledSections, section];
+  }
+  export function selectSort(key: AttendanceSortKey) {
+    ascending = key === sortKey ? !ascending : key !== 'minutes';
+    sortKey = key;
+  }
   function setAllOpen(open: boolean) { expectationOpen = open; groupOpen = open; cameraOpen = open; }
-  function reset() { activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedCamera = ["on", "off", "unknown"]; cameraOrder = ["on", "off", "unknown"]; selectedGroups = [...groupNames]; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group", "camera"]; search = ""; ascending = true; }
+  function reset() { activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedCamera = ["on", "off", "unknown"]; cameraOrder = ["on", "off", "unknown"]; selectedGroups = [...groupNames]; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group", "camera"]; disabledSections = []; search = ""; sortKey = 'name'; ascending = true; }
   export function resetFilters() { reset(); }
 </script>
 
@@ -125,7 +148,7 @@
     <div class="filter-section-actions" role="group" onclick={(event) => event.stopPropagation()}><Tooltip text={t('全部重置','Reset All')}><button class="filter-section-btn" aria-label={t('全部重置','Reset All')} onclick={reset}>↺</button></Tooltip><Tooltip text={t('全部展开','Expand All')}><button class="filter-section-btn" aria-label={t('全部展开','Expand All')} onclick={() => setAllOpen(true)}>⊞</button></Tooltip><Tooltip text={t('全部折叠','Collapse All')}><button class="filter-section-btn" aria-label={t('全部折叠','Collapse All')} onclick={() => setAllOpen(false)}>⊟</button></Tooltip></div>
   </div>
   {#if filterOpen}
-    <div class="filter-panel-body" bind:this={filterBody}><div class="filter-name-search"><div class="filter-name-input-wrap"><input class="filter-name-input" aria-label={t('搜索姓名','Search names')} placeholder={t('姓名/拼音…','Name / pinyin…')} bind:value={search}/>{#if search}<Tooltip text={t('清除','Clear')}><button class="filter-name-clear" aria-label={t('清除','Clear')} onclick={() => search = ''}>✕</button></Tooltip>{/if}</div><Tooltip text={t('切换姓名排序方向','Toggle name sort direction')}><button class="sort-dir-btn" aria-label={t('切换姓名排序方向','Toggle name sort direction')} onclick={() => ascending = !ascending}>{ascending ? 'A→Z' : 'Z→A'}</button></Tooltip></div>
+    <div class="filter-panel-body" bind:this={filterBody}><div class="filter-name-search"><div class="filter-name-input-wrap"><input class="filter-name-input" aria-label={t('搜索姓名','Search names')} placeholder={t('姓名/拼音…','Name / pinyin…')} bind:value={search}/>{#if search}<Tooltip text={t('清除','Clear')}><button class="filter-name-clear" aria-label={t('清除','Clear')} onclick={() => search = ''}>✕</button></Tooltip>{/if}</div><Tooltip text={sortTooltip}><button class="sort-dir-btn" aria-label={sortKey === 'name' ? sortTooltip : `${sortButtonLabel} · ${sortTooltip}`} onclick={() => selectSort(sortKey)}>{sortButtonLabel}</button></Tooltip></div>
       <DragDropProvider {sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
         {@const manager = getDragDropManager()}
         <!-- React to dnd-kit's idle transition before the next pointer event can start a drag. -->
@@ -138,6 +161,7 @@
               {@const chipOrder = section === 'group' ? groupOrder : section === 'camera' ? cameraOrder : expectationOrder}
               {@const selected = section === 'group' ? selectedGroups : section === 'camera' ? selectedCamera : expectations}
               {@const chipType = `filter-${section}`}
+              {@const enabled = !disabledSections.includes(section)}
               <div class="section-wrapper" data-dragging={sortable.isDragging ? 'true' : undefined} data-over={sortable.isDropTarget ? 'true' : undefined} {@attach sortable.attach}>
                 <section class="filter-group" data-section={section}>
                   <div class="filter-group-header">
@@ -148,16 +172,19 @@
                     {/if}
                     <button class="section-toggle" data-filter-focus={`${id}:toggle`} onclick={() => toggleSection(section)}>{sectionOpen(section) ? '▼' : '▶'} {sectionTitle(section)}</button>
                     <span class="section-count">{selected.length}/{section === 'group' ? groupNames.length : chipOrder.length}</span>
+                    <Tooltip text={enabled ? t('停用筛选', 'Disable filter') : t('启用筛选', 'Enable filter')}>
+                      <ToggleSwitch compact checked={enabled} ariaLabel={sectionTitle(section)} focusId={`${id}:enabled`} onChange={(checked) => setSectionEnabled(section, checked)} />
+                    </Tooltip>
                   </div>
                   {#if sectionOpen(section)}
                     {#key dropVersions[section]}
                       <div class="chip-filters" data-filter-list={section}>
                         {#each chipOrder as value, index (value)}
                           {@const chipId = filterSortableId(section, value)}
-                          {@const chip = createSortable({ id: chipId, data: { value }, get index() { return index; }, type: chipType, accept: chipType, group: chipType })}
+                          {@const chip = createSortable({ id: chipId, data: { value }, get index() { return index; }, get disabled() { return isSectionDisabled(section); }, type: chipType, accept: chipType, group: chipType })}
                           <span class="chip-wrapper" {@attach chip.attach}>
-                            <Tooltip text={chipTooltip(section, value)}>
-                              <button class="filter-chip" class:active={selected.includes(value)} class:dragging-shadow={chip.isDragging} data-filter-focus={chipId} {@attach chip.attachHandle} onclick={() => toggleChip(section, value)}>
+                            <Tooltip text={enabled ? chipTooltip(section, value) : ''}>
+                              <button class="filter-chip" class:active={enabled && selected.includes(value)} class:dragging-shadow={chip.isDragging} disabled={!enabled} data-filter-focus={chipId} {@attach chip.attachHandle} onclick={() => toggleChip(section, value)}>
                                 <span class="chip-grip" aria-hidden="true">⋮⋮</span>{chipLabel(section, value, cameraCounts)}
                               </button>
                             </Tooltip>
@@ -189,6 +216,7 @@
 
 <style>
   .chip-wrapper{display:inline-flex}
+  .filter-chip:disabled{opacity:.5;cursor:default;touch-action:auto}
   .result-bar{display:flex;align-items:center;gap:8px;margin:6px 0}.result-count{font-size:13px;color:var(--muted);font-weight:500}.result-count strong{color:var(--accent);font-weight:650}
   .filter-panel{margin:5px 0 8px;border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden;background:var(--surface)}.filter-panel-body{background:var(--surface)}
   .filter-section-bar{display:flex;align-items:center;justify-content:space-between;padding:6px 9px;background:var(--surface-soft);cursor:pointer}.filter-panel.expanded .filter-section-bar{border-bottom:1px solid var(--line)}.filter-section-bar:hover{background:var(--accent-soft)}.filter-toggle-btn{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:650;color:var(--text)}.filter-toggle-icon{width:10px;text-align:center;font-size:9px;color:var(--muted)}.filter-section-actions{display:flex;gap:3px}.filter-section-btn,.sort-dir-btn{min-width:27px;height:27px;min-height:27px;padding:0 7px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);font-size:12px}.filter-section-btn:hover,.sort-dir-btn:hover{border-color:var(--accent);color:var(--accent)}
