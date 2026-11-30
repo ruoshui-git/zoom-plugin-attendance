@@ -99,14 +99,27 @@ export function reorderFilterOrder<T extends { id: string }>(order: string[], vi
   return mergeVisibleOrder(order, visibleOrder, reordered);
 }
 
-export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string[]; groups?: string[]; expectations?: string[]; cameras?: string[]; selectedGroups?: string[]; selectedExpectations?: string[]; selectedCameras?: string[]; cameraBasis?: 'now' | 'ever'; generatePinyin?: boolean; ascending?: boolean } = {}) {
-  const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, groups = [], expectations = ['expected', 'unexpected'], cameras = ['on', 'off', 'unknown'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], selectedCameras = ['on', 'off', 'unknown'], cameraBasis = 'ever', generatePinyin = false, ascending = true } = options;
+export type AttendanceSortKey = 'name' | 'firstJoin' | 'lastSeen' | 'minutes';
+export type AttendanceSort = { key: AttendanceSortKey; ascending: boolean };
+
+function attendanceSortValue(row: any, key: Exclude<AttendanceSortKey, 'name'>): number {
+  if (key === 'minutes') return row.totalPresenceMinutes ?? 0;
+  return Date.parse((key === 'firstJoin' ? row.firstJoinAt : row.lastSeenAt) || '');
+}
+
+export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string[]; disabledSections?: string[]; groups?: string[]; expectations?: string[]; cameras?: string[]; selectedGroups?: string[]; selectedExpectations?: string[]; selectedCameras?: string[]; cameraBasis?: 'now' | 'ever'; generatePinyin?: boolean; ascending?: boolean; sort?: AttendanceSort } = {}) {
+  const { sectionOrder = DEFAULT_FILTER_SECTION_ORDER, disabledSections = [], groups = [], expectations = ['expected', 'unexpected'], cameras = ['on', 'off', 'unknown'], selectedGroups = [], selectedExpectations = ['expected', 'unexpected'], selectedCameras = ['on', 'off', 'unknown'], cameraBasis = 'ever', generatePinyin = false, ascending = true, sort = { key: 'name', ascending } } = options;
+  const activeSections = sectionOrder.filter((section) => !disabledSections.includes(section));
+  const direction = sort.ascending ? 1 : -1;
   const nameKeys = new Map<any, string>(rows.map((row) => {
     const name = row.canonicalName || row.zoomName || '';
     return [row, row.pinyin || (generatePinyin ? buildPinyin(name) : name)];
   }));
+  const sortKey = sort.key;
+  const columnValues = sortKey === 'name' ? null : new Map(rows.map((row) => [row, attendanceSortValue(row, sortKey)]));
+  const compareNames = (a: any, b: any) => (nameKeys.get(a) ?? '').localeCompare(nameKeys.get(b) ?? '', 'zh-CN');
   return [...rows].sort((a, b) => {
-    for (const section of sectionOrder) {
+    for (const section of activeSections) {
       const aKey = section === 'camera' ? cameraKey(a, cameraBasis) : section === 'group' ? groupKey(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
       const bKey = section === 'camera' ? cameraKey(b, cameraBasis) : section === 'group' ? groupKey(b.group) : (b.isExpected === false ? 'unexpected' : 'expected');
       const order = section === 'camera' ? cameras : section === 'group' ? groups : expectations;
@@ -114,9 +127,16 @@ export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string
       const diff = Number(selected.includes(bKey)) - Number(selected.includes(aKey)) || order.indexOf(aKey) - order.indexOf(bKey);
       if (diff) return diff;
     }
+    if (columnValues) {
+      const aValue = columnValues.get(a) ?? NaN, bValue = columnValues.get(b) ?? NaN;
+      const aKnown = Number.isFinite(aValue), bKnown = Number.isFinite(bValue);
+      if (aKnown !== bKnown) return aKnown ? -1 : 1;
+      if (aKnown && aValue !== bValue) return (aValue - bValue) * direction;
+      return compareNames(a, b);
+    }
     const statusDiff = STATUS_ORDER.indexOf(a.currentStatus) - STATUS_ORDER.indexOf(b.currentStatus);
     if (statusDiff) return (STATUS_ORDER.indexOf(a.currentStatus) < 0 ? 999 : STATUS_ORDER.indexOf(a.currentStatus)) - (STATUS_ORDER.indexOf(b.currentStatus) < 0 ? 999 : STATUS_ORDER.indexOf(b.currentStatus));
-    return (nameKeys.get(a) ?? '').localeCompare(nameKeys.get(b) ?? '', 'zh-CN') * (ascending ? 1 : -1);
+    return compareNames(a, b) * direction;
   });
 }
 

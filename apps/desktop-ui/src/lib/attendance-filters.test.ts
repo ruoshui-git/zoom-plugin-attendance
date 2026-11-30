@@ -9,6 +9,32 @@ const rows = [
 ];
 
 describe('attendance filters', () => {
+  it('sorts minutes descending within groups and breaks ties by name A→Z', () => {
+    const ada = { canonicalName: 'Ada', group: 'A', totalPresenceMinutes: 30, currentStatus: 'late' };
+    const zoe = { canonicalName: 'Zoe', group: 'A', totalPresenceMinutes: 30, currentStatus: 'present' };
+    const bee = { canonicalName: 'Bee', group: 'A', totalPresenceMinutes: 10, currentStatus: 'present' };
+    const max = { canonicalName: 'Max', group: 'B', totalPresenceMinutes: 50, currentStatus: 'present' };
+    const input = [zoe, max, bee, ada];
+    const groupedSort = { sectionOrder: ['group'], groups: ['A', 'B'], sort: { key: 'minutes' as const, ascending: false } };
+    expect(sortAttendanceRows(input, groupedSort)).toEqual([ada, zoe, bee, max]);
+    expect(sortAttendanceRows(input, { ...groupedSort, disabledSections: ['group'] })).toEqual([max, ada, zoe, bee]);
+  });
+
+  it.each(['firstJoin', 'lastSeen'] as const)('puts missing %s timestamps last in both directions', (key) => {
+    const early = { firstJoinAt: '2026-01-01T10:00:00Z', lastSeenAt: '2026-01-01T12:00:00Z' };
+    const late = { firstJoinAt: '2026-01-01T10:30:00Z', lastSeenAt: '2026-01-01T12:30:00Z' };
+    const missing = { canonicalName: 'Ada' };
+    const input = [late, missing, early];
+    expect(sortAttendanceRows(input, { sectionOrder: [], sort: { key, ascending: true } })).toEqual([early, late, missing]);
+    expect(sortAttendanceRows(input, { sectionOrder: [], sort: { key, ascending: false } })).toEqual([late, early, missing]);
+  });
+
+  it('keeps status priority and pinyin direction for the explicit name key', () => {
+    const options = { sectionOrder: [], ascending: false };
+    expect(sortAttendanceRows(rows, { ...options, sort: { key: 'name', ascending: false } })).toEqual([rows[0], rows[1], rows[2]]);
+    expect(sortAttendanceRows(rows, options)).toEqual([rows[0], rows[1], rows[2]]);
+  });
+
   it('classifies camera state for current and historical bases', () => {
     expect(cameraKey({isCurrentlyPresent:true,media:{videoOn:true}},'now')).toBe('on');
     expect(cameraKey({isCurrentlyPresent:true,media:{videoOn:false}},'now')).toBe('off');

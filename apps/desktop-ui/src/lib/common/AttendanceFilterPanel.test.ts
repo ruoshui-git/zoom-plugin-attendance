@@ -57,6 +57,38 @@ describe("AttendanceFilterPanel", () => {
     expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["On", "Off"]);
   });
 
+  it("bypasses a disabled section, locks its chips, and restores it on Reset All", async () => {
+    const onRows = vi.fn();
+    const rows = [
+      { canonicalName: "Zoe", group: "A" },
+      { canonicalName: "Ada", group: "B" },
+    ];
+    const { container } = render(AttendanceFilterPanel, { rows, roster: rows, mode: "roster", onRows });
+    const section = container.querySelector('[data-section="group"]')!;
+    const groupSwitch = screen.getByRole<HTMLInputElement>("switch", { name: "Groups" });
+    const chips = Array.from(section.querySelectorAll<HTMLButtonElement>(".filter-chip"));
+    const sortables = vi.mocked(createSortable).mock.results.map(({ value }) => value.sortable);
+    const groupChip = sortables.find(({ id }) => id === "group:B")!;
+    const groupSection = sortables.find(({ id }) => id === "section:group")!;
+
+    await fireEvent.click(chips[1]);
+    expect(onRows.mock.lastCall?.[0]).toEqual([rows[0]]);
+    await fireEvent.click(groupSwitch);
+    expect(groupSwitch.checked).toBe(false);
+    expect(onRows.mock.lastCall?.[0]).toEqual([rows[1], rows[0]]);
+    expect(chips.every((chip) => chip.disabled)).toBe(true);
+    expect(groupChip.draggable.disabled).toBe(true);
+    expect(groupSection.draggable.disabled).toBe(false);
+    expect(container.querySelector(".filter-toggle-btn")?.textContent).toContain("Groups Off");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
+    expect(groupSwitch.checked).toBe(true);
+    expect(chips.every((chip) => !chip.disabled)).toBe(true);
+    expect(groupChip.draggable.disabled).toBe(false);
+    expect(onRows.mock.lastCall?.[0]).toEqual(rows);
+    expect(container.querySelector(".filter-toggle-btn")?.textContent).toContain("Groups 2/2");
+  });
+
   it("shows historical camera labels", () => {
     const { container } = render(AttendanceFilterPanel, { rows: [{ cameraOnMinutes: 1 }], initiallyOpen: true });
     expect(container.textContent).toContain("Turned on");
