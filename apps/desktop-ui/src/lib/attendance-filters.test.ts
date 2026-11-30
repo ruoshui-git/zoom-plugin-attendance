@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { applyFilterDragEnd, cameraKey, filterAttendanceRows, reorderItems, sortAttendanceRows, sortGroupsByProfilePatterns, rowMatchesSearch } from './attendance-filters';
+import { describe, expect, it, vi } from 'vitest';
+import { move } from '@dnd-kit/helpers';
+import { applyFilterDragEnd, cameraKey, createFilterDropScheduler, filterAttendanceRows, reorderItems, sortAttendanceRows, sortGroupsByProfilePatterns, rowMatchesSearch } from './attendance-filters';
 
 const rows = [
   { canonicalName: '乙', pinyin: 'yi', currentStatus: 'present', group: 'B', isExpected: true, tags: ['seen'] },
@@ -32,9 +33,33 @@ describe('attendance filters', () => {
     expect(sortAttendanceRows(rowsWithConflict, { sectionOrder: ['camera','group'], cameras: ['off','on','unknown'], groups: ['A','B'] })[0].canonicalName).toBe('OffB');
     expect(sortAttendanceRows(rowsWithConflict, { sectionOrder: ['group','camera'], cameras: ['off','on','unknown'], groups: ['A','B'] })[0].canonicalName).toBe('OnA');
   });
-  it('reorders camera chips', () => {
-    const result=applyFilterDragEnd({sections:['camera'],groups:[],expectations:[],cameras:['on','off','unknown']},{source:{type:'filter-camera'}},(items)=>[...items].reverse());
-    expect(result.cameras).toEqual(['unknown','off','on']);
+  const filterOrders = {
+    sections: ['expectation', 'group', 'camera'],
+    groups: ['on', 'off', 'camera:unknown'],
+    expectations: ['expected', 'unexpected'],
+    cameras: ['on', 'off', 'unknown'],
+  };
+
+  it.each([
+    { list: 'group', from: 'on', to: 'camera:unknown', key: 'groups', order: ['off', 'camera:unknown', 'on'] },
+    { list: 'camera', from: 'on', to: 'unknown', key: 'cameras', order: ['off', 'unknown', 'on'] },
+    { list: 'expectation', from: 'expected', to: 'unexpected', key: 'expectations', order: ['unexpected', 'expected'] },
+    { list: 'section', from: 'group', to: 'camera', key: 'sections', order: ['expectation', 'camera', 'group'] },
+  ])('reorders only the $list list with namespaced IDs and returns raw values', ({ list, from, to, key, order }) => {
+    const result = applyFilterDragEnd(filterOrders, {
+      operation: { source: { id: `${list}:${from}`, type: `filter-${list}` }, target: { id: `${list}:${to}` } },
+    }, move);
+    expect(result).toEqual({ ...filterOrders, [key]: order });
+  });
+
+  it('leaves every filter order unchanged when a drag is canceled', () => {
+    const moveItems = vi.fn(() => []);
+    const result = applyFilterDragEnd(filterOrders, {
+      canceled: true,
+      operation: { source: { id: 'group:on', type: 'filter-group' }, target: { id: 'group:off' } },
+    }, moveItems);
+    expect(result).toEqual(filterOrders);
+    expect(moveItems).not.toHaveBeenCalled();
   });
   it('section order moves group priority ahead of roster scope', () => {
     const expectedFirst = sortAttendanceRows(rows, { sectionOrder: ['expectation', 'group'], groups: ['A','B'], selectedGroups: ['A','B'] });
@@ -80,6 +105,43 @@ describe('attendance filters', () => {
   it('keeps a hidden expectation section in its slot when visible sections reorder', () => {
     const result = applyFilterDragEnd({ sections: ['expectation','group','other'], groups: ['A','B'], expectations: ['expected','unexpected'] }, { source: { type: 'filter-section' } }, (items) => [...items].reverse(), ['group','other']);
     expect(result.sections).toEqual(['expectation','other','group']);
+  });
+});
+
+describe('filter drop scheduling', () => {
+  it('runs only the latest drop redraw', () => {
+    const scheduler = createFilterDropScheduler();
+    const first = vi.fn();
+    const latest = vi.fn();
+    scheduler.schedule(first);
+    scheduler.flush(false);
+    scheduler.schedule(latest);
+    scheduler.flush(true);
+    scheduler.flush(true);
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending redraw on the next drag start or teardown', () => {
+    const scheduler = createFilterDropScheduler();
+    const commit = vi.fn();
+    scheduler.schedule(commit);
+    scheduler.flush(false);
+    scheduler.cancel();
+    scheduler.flush(true);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it('waits for idle and redraws once', () => {
+    const scheduler = createFilterDropScheduler();
+    const commit = vi.fn();
+    scheduler.schedule(commit);
+    scheduler.flush(false);
+    scheduler.flush(false);
+    expect(commit).not.toHaveBeenCalled();
+    scheduler.flush(true);
+    scheduler.flush(true);
+    expect(commit).toHaveBeenCalledTimes(1);
   });
 });
 

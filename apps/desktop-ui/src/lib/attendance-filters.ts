@@ -43,15 +43,53 @@ export function mergeVisibleOrder<T>(all: T[], visible: T[], reorderedVisible: T
   return all.map((item) => visibleSet.has(item) ? reorderedVisible[index++] : item);
 }
 
+const filterOrderKeys = { section: 'sections', group: 'groups', expectation: 'expectations', camera: 'cameras' } as const;
+
+export function filterDragList(type: unknown) {
+  switch (type) {
+    case 'filter-section': return 'section';
+    case 'filter-group': return 'group';
+    case 'filter-expectation': return 'expectation';
+    case 'filter-camera': return 'camera';
+  }
+}
+
+export function filterSortableId(list: string, value: string) {
+  return `${list}:${value}`;
+}
+
 /** Pure order update used by the filter panel's dnd-kit onDragEnd handler. */
-export function applyFilterDragEnd(orders: { sections: string[]; groups: string[]; expectations: string[]; cameras?: string[] }, event: any, useMove: (items: {id:string}[], event: any) => {id:string}[], visibleSections = orders.sections) {
-  if (event?.canceled) return { ...orders, sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations], cameras: orders.cameras ? [...orders.cameras] : undefined };
+export function applyFilterDragEnd(orders: { sections: string[]; groups: string[]; expectations: string[]; cameras?: string[] }, event: any, useMove: (items: { id: string; value: string }[], event: any) => { id: string; value: string }[], visibleSections = orders.sections) {
+  if (event?.canceled || event?.operation?.canceled) return orders;
   const source = event?.operation?.source ?? event?.source;
-  const key = source?.type === 'filter-section' ? 'sections' : source?.type === 'filter-group' ? 'groups' : source?.type === 'filter-expectation' ? 'expectations' : source?.type === 'filter-camera' ? 'cameras' : null;
-  if (!key) return { ...orders, sections: [...orders.sections], groups: [...orders.groups], expectations: [...orders.expectations] };
+  const list = filterDragList(source?.type);
+  if (!list) return orders;
+  const key = filterOrderKeys[list];
   const current = key === 'sections' ? visibleSections : (orders[key] ?? []);
-  const moved = useMove(current.map((id) => ({ id })), event).map((item) => item.id);
+  const items = current.map((value) => ({ id: filterSortableId(list, value), value }));
+  const moved = useMove(items, event).map((item) => item.value);
   return { ...orders, [key]: key === 'sections' ? mergeVisibleOrder(orders.sections, visibleSections, moved) : moved };
+}
+
+export function createFilterDropScheduler() {
+  let pending: (() => void) | undefined;
+
+  function cancel() {
+    pending = undefined;
+  }
+
+  function schedule(commit: () => void) {
+    pending = commit;
+  }
+
+  function flush(isIdle: boolean) {
+    if (!isIdle) return;
+    const commit = pending;
+    pending = undefined;
+    commit?.();
+  }
+
+  return { cancel, schedule, flush };
 }
 
 /** Apply a dnd-kit sortable event to a filter order, preserving hidden section slots. */
