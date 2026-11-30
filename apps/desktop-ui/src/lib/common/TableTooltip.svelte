@@ -7,7 +7,9 @@
   function enter(event: MouseEvent) {
     const cell = (event.target as HTMLElement | null)?.closest("td, th") as HTMLElement | null;
     hide();
-    if (!cell || cell.scrollWidth <= cell.clientWidth) return;
+    // Cells can clip inside an inner `.cell-clip` element (e.g. the capped sticky name).
+    const clip = cell?.querySelector<HTMLElement>(".cell-clip");
+    if (!cell || (cell.scrollWidth <= cell.clientWidth && !(clip && clip.scrollWidth > clip.clientWidth))) return;
     const text = cell.innerText || cell.textContent || "";
     if (!text.trim()) return;
     timer = setTimeout(() => { content = text; x = Math.min(toCssPx(event.clientX) + 12, toCssPx(window.innerWidth) - 340); y = Math.min(toCssPx(event.clientY) + 14, toCssPx(window.innerHeight) - 80); timer = undefined; }, 500);
