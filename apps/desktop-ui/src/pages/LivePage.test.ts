@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/svelte";
-import { meeting, recordEvents, record } from "../lib/stores";
+import { meeting, recordEvents, record, configs, stateValue } from "../lib/stores";
 import { tick } from "svelte";
 import LivePage from "./LivePage.svelte";
 import { toast } from "../lib/toast";
@@ -35,5 +35,15 @@ describe("LivePage new record action", () => {
     await tick();
     expect(count()).toBe("2");
     recordEvents.set([]);
+  });
+
+  it("shows the participant-level pending rename count on the Name Matching tab", async () => {
+    meeting.set({ instanceId: "i", meetingNumber: "1", topic: "T", startedAt: 0 } as any);
+    record.set({ rows: [{ entityId: "p1", sessionParticipantId: "p1", zoomName: "李四", personId: 2, matchStatus: "matched" }], record: { nameChangeEvents: [{ sessionParticipantId: "p1", previousScreenName: "张三", nextScreenName: "李四", timestamp: "2026-01-01T00:00:00Z" }] }, summary: {} });
+    configs.set({ roster: [{ personId: 1, canonicalName: "张三" }, { personId: 2, canonicalName: "李四" }], aliases: [] });
+    stateValue.update((value) => ({ ...value, reconciliationDecisions: [] }));
+    render(LivePage);
+    await tick();
+    expect(screen.getByRole("button", { name: "Name Matching · 1" })).toBeTruthy();
   });
 });

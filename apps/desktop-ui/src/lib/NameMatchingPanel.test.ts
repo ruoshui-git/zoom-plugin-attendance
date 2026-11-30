@@ -51,7 +51,7 @@ describe('NameMatchingPanel action visibility', () => {
   });
 
   it('collapses multiple pending changes for one participant into earliest to latest', () => {
-    render(NameMatchingPanel, { rows: [], roster, decisions: [], nameChanges: [
+    render(NameMatchingPanel, { rows: [{ entityId: 'p1', sessionParticipantId: 'p1', personId: 11, matchStatus: 'matched' }], roster: [...roster, { personId: 12, canonicalName: 'A' }], decisions: [], nameChanges: [
       { id: 'n1', sessionParticipantId: 'p1', previousScreenName: 'A', nextScreenName: 'B', timestamp: '2026-01-01T10:00:00Z' },
       { id: 'n2', sessionParticipantId: 'p1', previousScreenName: 'B', nextScreenName: 'C', timestamp: '2026-01-02T10:00:00Z' },
     ] });

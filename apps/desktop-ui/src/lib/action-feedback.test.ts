@@ -50,7 +50,7 @@ describe("action feedback (busy states and toasts)", () => {
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(false);
   });
   it("a failed record import preview says Preview failed, not Export failed", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ message: "bad bundle" }), { status: 422 })));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).includes("/api/meetings") ? new Response("[]", { status: 200 }) : new Response(JSON.stringify({ message: "bad bundle" }), { status: 422 })));
     render(RecordsPage);
     await fireEvent.click(screen.getByRole("button", { name: "Paste JSON" }));
     await fireEvent.input(document.querySelector("textarea")!, { target: { value: "[{}]" } });
@@ -62,7 +62,7 @@ describe("action feedback (busy states and toasts)", () => {
   it("a record cleanup failure shows the local files warning", async () => {
     const fetchMock = vi.fn(async (url: string, init?: any) => {
       if (String(url).includes("/api/records/delete")) return new Response(JSON.stringify({ deleted: 1, cleanupErrors: [{ instanceId: "m1", message: "locked" }] }), { status: 200 });
-      return new Response("{}", { status: 200 });
+      return new Response(String(url).includes("/api/meetings") ? "[]" : "{}", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
     stores.meetings.set([{ instanceId: "m1", topic: "Demo", startedAt: 1, endedAt: 2 }] as any);

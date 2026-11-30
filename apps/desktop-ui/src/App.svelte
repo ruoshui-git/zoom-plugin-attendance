@@ -24,6 +24,7 @@
     zoom,
     record,
     stateValue,
+    configs,
     viewedMeeting,
   } from "./lib/stores";
   import { t, dateTime } from "./lib/ui";
@@ -40,22 +41,12 @@
   import { windowState } from "./lib/window-control";
   import WindowControls from "./lib/common/WindowControls.svelte";
   import CompactLiveView from "./pages/live/CompactLiveView.svelte";
+  import { getPendingMatchingIds } from "./lib/name-matching";
 
   $: $language = $uiLanguage;
   $: appTitle = $language ? t("出勤助手桌面版", "AttendFlow Desktop") : "AttendFlow Desktop";
   $: banner = $language ? zoomBanner($zoom, t) : null;
-  $: matchingCount =
-    ($record.rows || []).filter((row: any) => row.matchStatus === "unmatched")
-      .length +
-    ($record.record?.nameChangeEvents || []).filter(
-      (event: any) =>
-        !($stateValue.reconciliationDecisions || []).some(
-          (decision: any) =>
-            decision.sessionParticipantId === event.sessionParticipantId &&
-            Date.parse(decision.createdAt || "") >=
-              Date.parse(event.timestamp || ""),
-        ),
-    ).length;
+  $: matchingCount = getPendingMatchingIds($record.rows || [], $record.record?.nameChangeEvents || [], $stateValue.reconciliationDecisions || [], $configs.roster || [], $configs.aliases || []).size;
   onMount(() => {
     setUiLanguage(
       (localStorage.getItem("attendflow-desktop.ui-language") ||
