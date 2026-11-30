@@ -8,6 +8,53 @@ import LiveAttendanceView from "./LiveAttendanceView.svelte";
 describe("LiveAttendanceView", () => {
   afterEach(() => { cleanup(); language.set("en"); uiLanguage.set("en"); });
 
+  it("hides Mic by default and shows its header and cells when checked", async () => {
+    localStorage.removeItem("attendflow.liveColumns.v1"); localStorage.removeItem("attendflow.liveShowMic");
+    const { container } = render(LiveAttendanceView, { view: "status", record: { rows: [{ canonicalName: "Ada", currentStatus: "present" }] } });
+    expect(container.querySelector('[data-col="mic"]')).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    await fireEvent.click(screen.getByLabelText("Mic"));
+    expect(container.querySelector('th[data-col="mic"]')?.textContent).toContain("Mic");
+    expect(container.querySelector('td[data-col="mic"]')).toBeTruthy();
+    expect(container.querySelector("tbody tr")?.children).toHaveLength(9);
+  });
+
+  it("hides Location cells and headers and sizes the empty row to visible columns", async () => {
+    localStorage.removeItem("attendflow.liveColumns.v1"); localStorage.removeItem("attendflow.liveShowMic");
+    const { container, rerender } = render(LiveAttendanceView, { view: "status", record: { rows: [{ canonicalName: "Ada", currentStatus: "present", currentLocation: "meeting" }] } });
+    await fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    await fireEvent.click(screen.getByLabelText("Location"));
+    expect(container.querySelector('th[data-col="location"]')).toBeNull();
+    expect(container.querySelector('td[data-col="location"]')).toBeNull();
+    expect(container.querySelector("tbody tr")?.children).toHaveLength(7);
+    await rerender({ view: "status", record: { rows: [], summary: {} } });
+    expect(container.querySelector("tbody td.empty")?.getAttribute("colspan")).toBe("7");
+  });
+
+  it("persists column preferences across mounts and migrates the legacy mic preference", async () => {
+    localStorage.removeItem("attendflow.liveColumns.v1"); localStorage.removeItem("attendflow.liveShowMic");
+    const first = render(LiveAttendanceView, { view: "status", record: { rows: [] } });
+    await fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    await fireEvent.click(screen.getByLabelText("Location"));
+    first.unmount();
+    const second = render(LiveAttendanceView, { view: "status", record: { rows: [{ canonicalName: "Ada", currentStatus: "present" }] } });
+    expect(second.container.querySelector('[data-col="location"]')).toBeNull();
+    second.unmount();
+    localStorage.removeItem("attendflow.liveColumns.v1"); localStorage.setItem("attendflow.liveShowMic", "1");
+    const migrated = render(LiveAttendanceView, { view: "status", record: { rows: [{ canonicalName: "Ada", currentStatus: "present" }] } });
+    expect(migrated.container.querySelector('[data-col="mic"]')).toBeTruthy();
+  });
+
+  it("does not offer # or Name in the column picker and closes it with Escape", async () => {
+    localStorage.removeItem("attendflow.liveColumns.v1"); localStorage.removeItem("attendflow.liveShowMic");
+    render(LiveAttendanceView, { view: "status", record: { rows: [] } });
+    await fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    expect(screen.queryByLabelText("#")).toBeNull();
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    await fireEvent.keyDown(screen.getByRole("button", { name: "Columns" }), { key: "Escape" });
+    expect(screen.queryByLabelText("Location")).toBeNull();
+  });
+
   it("uses status summary items as click presets and searches names", async () => {
     const { container } = render(LiveAttendanceView, { view: "status", record: { rows: [
       { canonicalName: "Ada Lovelace", currentLocation: "meeting", currentStatus: "fullPresent", hasBeenSeen: true },
