@@ -103,7 +103,7 @@ export type AttendanceSortKey = 'name' | 'firstJoin' | 'lastSeen' | 'minutes';
 export type AttendanceSort = { key: AttendanceSortKey; ascending: boolean };
 
 function attendanceSortValue(row: any, key: Exclude<AttendanceSortKey, 'name'>): number {
-  if (key === 'minutes') return row.totalPresenceMinutes ?? 0;
+  if (key === 'minutes') return row.totalPresenceMinutes == null ? NaN : Number(row.totalPresenceMinutes);
   return Date.parse((key === 'firstJoin' ? row.firstJoinAt : row.lastSeenAt) || '');
 }
 

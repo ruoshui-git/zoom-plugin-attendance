@@ -20,6 +20,15 @@ describe('attendance filters', () => {
     expect(sortAttendanceRows(input, { ...groupedSort, disabledSections: ['group'] })).toEqual([max, ada, zoe, bee]);
   });
 
+  it('puts missing minutes last in both directions and keeps zero as a value', () => {
+    const zero = { canonicalName: 'Zoe', totalPresenceMinutes: 0 };
+    const five = { canonicalName: 'Bea', totalPresenceMinutes: 5 };
+    const missing = { canonicalName: 'Ada' };
+    const input = [five, missing, zero];
+    expect(sortAttendanceRows(input, { sectionOrder: [], sort: { key: 'minutes', ascending: true } })).toEqual([zero, five, missing]);
+    expect(sortAttendanceRows(input, { sectionOrder: [], sort: { key: 'minutes', ascending: false } })).toEqual([five, zero, missing]);
+  });
+
   it.each(['firstJoin', 'lastSeen'] as const)('puts missing %s timestamps last in both directions', (key) => {
     const early = { firstJoinAt: '2026-01-01T10:00:00Z', lastSeenAt: '2026-01-01T12:00:00Z' };
     const late = { firstJoinAt: '2026-01-01T10:30:00Z', lastSeenAt: '2026-01-01T12:30:00Z' };

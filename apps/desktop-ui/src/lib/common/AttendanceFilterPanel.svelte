@@ -145,7 +145,7 @@
 <div class="result-bar" aria-live="polite"><span class="result-count">{t('当前显示', 'Showing')} <strong>{filteredRows.length}</strong> / {rows.length} {t('人', 'participants')}</span></div>
 <div class="filter-panel" class:expanded={filterOpen}>
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-  <div class="filter-section-bar" role="button" aria-expanded={filterOpen} tabindex="0" onclick={() => filterOpen = !filterOpen} onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); filterOpen = !filterOpen; } }}>
+  <div class="filter-section-bar" role="button" aria-expanded={filterOpen} tabindex="0" onclick={() => filterOpen = !filterOpen} onkeydown={(event) => { if (event.target !== event.currentTarget) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); filterOpen = !filterOpen; } }}>
     <span class="filter-toggle-btn"><span class="filter-toggle-icon">{filterOpen ? '▼' : '▶'}</span><span>{t('筛选与排序', 'Filters & Sort')} · {sectionSummaries.join(' · ')}</span></span>
     <div class="filter-section-actions" role="group" onclick={(event) => event.stopPropagation()}><Tooltip text={t('全部重置','Reset All')}><button class="filter-section-btn" aria-label={t('全部重置','Reset All')} onclick={reset}>↺</button></Tooltip><Tooltip text={t('全部展开','Expand All')}><button class="filter-section-btn" aria-label={t('全部展开','Expand All')} onclick={() => setAllOpen(true)}>⊞</button></Tooltip><Tooltip text={t('全部折叠','Collapse All')}><button class="filter-section-btn" aria-label={t('全部折叠','Collapse All')} onclick={() => setAllOpen(false)}>⊟</button></Tooltip></div>
   </div>
@@ -159,7 +159,7 @@
           <div class="filter-sections" {@attach status.current?.idle ? () => dropScheduler.flush(manager.dragOperation.status.idle) : undefined}>
             {#each visibleSections as section, si (section)}
               {@const id = filterSortableId('section', section)}
-              {@const sortable = createSortable({ id, data: { value: section }, get index() { return si; }, type: 'filter-section', accept: 'filter-section', group: 'filter-section' })}
+              {@const sortable = createSortable({ id, data: { value: section }, get index() { return si; }, get disabled() { return visibleSections.length < 2; }, type: 'filter-section', accept: 'filter-section', group: 'filter-section' })}
               {@const chipOrder = section === 'group' ? groupOrder : section === 'camera' ? cameraOrder : expectationOrder}
               {@const selected = section === 'group' ? selectedGroups : section === 'camera' ? selectedCamera : expectations}
               {@const chipType = `filter-${section}`}
