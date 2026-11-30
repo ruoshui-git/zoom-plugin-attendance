@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
+import { createSortable } from "@dnd-kit/svelte/sortable";
 import AttendanceFilterPanel from "./AttendanceFilterPanel.svelte";
 
+vi.mock("@dnd-kit/svelte/sortable", { spy: true });
+
 describe("AttendanceFilterPanel", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
 
   it("renders roster sections, toggles group chips, and emits sorted filtered rows", async () => {
     const onRows = vi.fn();
@@ -70,5 +77,46 @@ describe("AttendanceFilterPanel", () => {
     expect(container.querySelector('[data-section="camera"] .filter-chip')).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
     expect(container.querySelector('[data-section="camera"] .filter-chip')).toBeTruthy();
+  });
+
+  it("commits chip order after idle, remounts only that list, and restores chip focus", async () => {
+    const onRows = vi.fn();
+    const { container } = render(AttendanceFilterPanel, {
+      rows: [{ canonicalName: "On", group: "on", cameraOnMinutes: 1 }, { canonicalName: "Off", group: "on", cameraOnMinutes: 0 }],
+      roster: [{ group: "on" }],
+      mode: "roster",
+      onRows,
+    });
+    const sortables = vi.mocked(createSortable).mock.results.map(({ value }) => value.sortable);
+    const source = sortables.find(({ id }) => id === "camera:on")!;
+    const target = sortables.find(({ id }) => id === "camera:off")!;
+    const manager = source.manager!;
+    const groupList = container.querySelector('[data-filter-list="group"]');
+    const cameraList = container.querySelector('[data-filter-list="camera"]')!;
+    const handle = source.draggable.handle as HTMLButtonElement;
+    expect(source.element?.parentElement).toBe(cameraList);
+    expect(source.element?.contains(handle)).toBe(true);
+    expect(manager.registry.draggables.get("group:on")?.data.value).toBe("on");
+    expect(manager.registry.draggables.get("camera:on")).toBe(source.draggable);
+    handle.focus();
+
+    const { status } = manager.dragOperation;
+    status.set("dragging" as typeof status.current);
+    const operation = { ...manager.dragOperation.snapshot(), source: source.draggable, target: target.droppable };
+    manager.monitor.dispatch("dragstart", { operation, cancelable: false });
+    target.element!.after(source.element!); // Simulate the optimistic DOM move.
+    manager.monitor.dispatch("dragend", { operation, canceled: false, suspend: () => ({ resume() {}, abort() {} }) });
+    await tick();
+
+    expect(container.querySelector('[data-filter-list="camera"]')).toBe(cameraList);
+    expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["On", "Off"]);
+
+    manager.dragOperation.reset();
+    await tick();
+    await tick();
+    expect(container.querySelector('[data-filter-list="camera"]')).not.toBe(cameraList);
+    expect(container.querySelector('[data-filter-list="group"]')).toBe(groupList);
+    expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["Off", "On"]);
+    expect(document.activeElement).toBe(container.querySelector('[data-filter-focus="camera:on"]'));
   });
 });
