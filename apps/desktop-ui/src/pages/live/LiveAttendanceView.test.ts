@@ -278,6 +278,21 @@ describe("LiveAttendanceView", () => {
     expect(container.querySelector('th[data-col="status"] button')).toBeNull();
   });
 
+  it("falls back to Name A→Z when the sorted column is hidden", async () => {
+    localStorage.removeItem("attendflow.liveColumns.v1");
+    const { container } = render(LiveAttendanceView, { view: "status", record: { rows: [
+      { canonicalName: "Ada", currentStatus: "present", totalPresenceMinutes: 5 },
+      { canonicalName: "Zoe", currentStatus: "present", totalPresenceMinutes: 20 },
+    ] } });
+    const names = () => Array.from(container.querySelectorAll("tbody .participant-name b"), (name) => name.textContent);
+    await fireEvent.click(screen.getByRole("button", { name: "Minutes Present" }));
+    expect(names()).toEqual(["Zoe", "Ada"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    await fireEvent.click(screen.getByLabelText("Minutes Present"));
+    expect(names()).toEqual(["Ada", "Zoe"]);
+    expect(container.querySelector('th[data-col="name"]')?.getAttribute("aria-sort")).toBe("ascending");
+  });
+
   it("sorts by Minutes Present and keeps the header and panel direction in sync", async () => {
     localStorage.removeItem("attendflow.liveColumns.v1");
     const { container } = render(LiveAttendanceView, { view: "status", record: { rows: [

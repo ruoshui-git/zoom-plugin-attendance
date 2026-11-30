@@ -131,6 +131,8 @@
   function setSectionEnabled(section: string, enabled: boolean) {
     disabledSections = enabled ? disabledSections.filter((item) => item !== section) : [...disabledSections, section];
   }
+  /** Back to the default Name A→Z sort (used when the sorted column is hidden). */
+  export function resetSort() { sortKey = 'name'; ascending = true; }
   export function selectSort(key: AttendanceSortKey) {
     ascending = key === sortKey ? !ascending : key !== 'minutes';
     sortKey = key;

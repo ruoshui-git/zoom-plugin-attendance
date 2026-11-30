@@ -47,7 +47,9 @@
   $: if (rosterMode !== previousRosterMode) { if (previousRosterMode !== undefined) columnWidths = {}; previousRosterMode = rosterMode; }
   let columnsOpen = false;
   function isVisible(id: string) { return id === "group" ? rosterMode && !hiddenColumns.includes(id) : !hiddenColumns.includes(id); }
-  function setColumnVisible(id: string, checked: boolean) { hiddenColumns = checked ? hiddenColumns.filter((item) => item !== id) : [...hiddenColumns, id]; try { localStorage.setItem(columnsKey, JSON.stringify(hiddenColumns)); } catch {} }
+  function setColumnVisible(id: string, checked: boolean) { hiddenColumns = checked ? hiddenColumns.filter((item) => item !== id) : [...hiddenColumns, id]; try { localStorage.setItem(columnsKey, JSON.stringify(hiddenColumns)); } catch {}
+    // A hidden column cannot show its sort arrow, so fall back to the default Name sort.
+    if (!checked && attendanceSort.key === id) attendanceFilterPanel?.resetSort(); }
   function columnsKeydown(event: KeyboardEvent) { if (event.key === "Escape") { event.preventDefault(); columnsOpen = false; } }
   onMount(() => { const outside = (event: MouseEvent) => { if (columnsOpen && !(event.target as Element)?.closest?.(".columns-picker")) columnsOpen = false; }; const keydown = (event: KeyboardEvent) => { if (event.key === "Escape" && columnsOpen) { event.preventDefault(); columnsOpen = false; } }; document.addEventListener("mousedown", outside); window.addEventListener("keydown", keydown, true); return () => { document.removeEventListener("mousedown", outside); window.removeEventListener("keydown", keydown, true); }; });
   let resizingColumn = "", resizeStartX = 0, resizeStartWidth = 0;
