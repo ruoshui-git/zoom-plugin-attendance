@@ -1278,7 +1278,12 @@ fn derive_roster_rows(
     let candidate_index = candidate_people_index(&config.roster, &config.aliases);
     let mut latest_decision = HashMap::<&str, &ReconciliationDecision>::new();
     for decision in decisions {
-        latest_decision.insert(&decision.session_participant_id, decision);
+        let id = decision.session_participant_id.as_str();
+        let participant_id = id
+            .strip_prefix("participant:")
+            .or_else(|| id.strip_prefix("guest:"))
+            .unwrap_or(id);
+        latest_decision.insert(participant_id, decision);
     }
     for mut row in generic_rows {
         let Some(participant) = row
@@ -1766,6 +1771,72 @@ mod tests {
         .unwrap();
         assert_eq!(compat.rows[0].total_presence_minutes, 4);
         assert_eq!(compat.rows[0].waiting_room_minutes, 0);
+    }
+
+    #[test]
+    fn legacy_reconciliation_ids_apply_in_decision_order() {
+        let started_at = "2026-01-01T00:00:00Z";
+        let meta = MeetingMeta {
+            meeting_id: "m".into(),
+            meeting_topic: String::new(),
+            started_at: started_at.into(),
+            ended_at: None,
+        };
+        let events = [json!({
+            "eventType": "join",
+            "timestamp": started_at,
+            "participantUUID": "m:1",
+            "screenName": "Unknown",
+            "location": "meeting",
+        })];
+        let decision = |id: &str, participant_id: &str, action: DecisionAction| {
+            ReconciliationDecision {
+                id: id.into(),
+                session_participant_id: participant_id.into(),
+                zoom_name: "Unknown".into(),
+                zoom_name_at_decision: "Unknown".into(),
+                action,
+                person_id: None,
+                canonical_name: None,
+                split_person_ids: vec![],
+                split_canonical_names: vec![],
+                notes: None,
+                created_at: started_at.into(),
+            }
+        };
+        let derive_row = |decisions| {
+            build_record(
+                meta.clone(),
+                &events,
+                EngineConfig::default(),
+                EngineState {
+                    mode: SessionMode::Roster,
+                    decisions,
+                    ..EngineState::default()
+                },
+                EngineOptions::default(),
+                "2026-01-01T00:01:00Z",
+            )
+            .unwrap()
+            .rows
+            .remove(0)
+        };
+        let unmatched = derive_row(vec![]);
+        assert_eq!(unmatched.entity_id, "participant:sp-1");
+        let clear = decision("clear", "sp-1", DecisionAction::NameChangeRevertMatch);
+        for id in ["sp-1", "participant:sp-1", "guest:sp-1"] {
+            let mark_guest = decision("guest", id, DecisionAction::Guest);
+            assert_eq!(
+                derive_row(vec![clear.clone(), mark_guest.clone()]).match_status,
+                MatchStatus::Guest,
+                "guest decision for {id}",
+            );
+            assert_eq!(
+                derive_row(vec![mark_guest, clear.clone()]).match_status,
+                MatchStatus::Unmatched,
+                "newer raw decision overrides guest decision for {id}",
+            );
+        }
     }
 
     #[test]
