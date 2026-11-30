@@ -18,6 +18,7 @@
   import { captureProof } from "../lib/proof";
   import Tooltip from "../lib/common/Tooltip.svelte";
   import WindowControls from "../lib/common/WindowControls.svelte";
+  import { getPendingMatchingIds } from "../lib/name-matching";
 
   // currentUsers() replays $recordEvents; tie it to the store so the list stays current.
   const usersFor = (_events: unknown[]) => currentUsers();
@@ -44,8 +45,8 @@
   ];
   // Only warn once the live record says so (not while it is still loading).
   $: privilege = $record.privilege;
-  $: unmatchedCount = ($record.rows || []).filter((r: any) => r.matchStatus === "unmatched").length;
   $: nameChanges = $record.record?.nameChangeEvents || [];
+  $: matchingCount = getPendingMatchingIds($record.rows || [], nameChanges, $stateValue.reconciliationDecisions || [], $configs.roster || [], $configs.aliases || []).size;
   const statusDefs = [["seen","到过","Seen","seen"],["full_present","全程","Full Present","fullPresent"],["late","迟到","Late","late"],["returned","返回","Returned","returned"],["left_early","早退","Left Early","leftEarly"],["missing","缺席","Absent","missing"],["ignored","不计入","Ignored","ignored"],["total","总计","Total","total"]];
   $: liveStatItems = statusDefs.map((d: any) => ({ id:d[0], label:t(d[1],d[2]), color:statusStyle(d[0]).color, count:d[0] === 'total' ? ($record.summary?.total ?? ($record.rows || []).length) : ($record.summary?.[d[3]] ?? filterRowsByTag($record.rows || [],d[0]).length) })).filter((item: any) => item.id === 'total' || item.count > 0);
   $: if (activeFilter && !liveStatItems.some((item: any) => item.id === activeFilter)) activeFilter = '';
@@ -116,7 +117,7 @@
   {#if privilege?.current === "none"}<p class:mc-warning={compact} class="privilege-warning" title={t("你目前不是主持人或联合主持人：等候室中的人员和等候时长不会被记录，直到你获得权限。", "You are not host or co-host: people in the waiting room and their waiting time are not recorded until you are.")}>{t("你目前不是主持人或联合主持人：等候室中的人员和等候时长不会被记录，直到你获得权限。", "You are not host or co-host: people in the waiting room and their waiting time are not recorded until you are.")}</p>{/if}
   {#if compact}<div class="mc-summary"><div class="mc-stats">{#each liveStatItems as item}<Tooltip text={item.label}><button aria-label={`${item.label} ${item.count}`} class:active={activeFilter === item.id} onclick={() => selectStat(item.id)}><b style={`color:${item.color}`}>{item.count}</b><span>{compactStatusLabel(item.id, $language)}</span></button></Tooltip>{#if item.id !== liveStatItems[liveStatItems.length - 1]?.id}<span class="dot">·</span>{/if}{/each}</div><div class="mode-switch" aria-label={t("考勤模式", "Attendance mode")}><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'generic'} onclick={() => changeMode('generic')}>{t("普通", "Gen")}</button><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'roster'} onclick={() => changeMode('roster')}>{t("花名册", "Roster")}</button></div></div>{:else}<div class="summary-row"><SortableFilterStack items={liveStatItems} active={activeFilter} onSelect={selectStat} /><div class="mode-switch" aria-label={t("考勤模式", "Attendance mode")}><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'generic'} onclick={() => changeMode('generic')}>{t("普通模式", "Generic")}</button><button disabled={$busyKeys.has("live-mode")} class:chosen={$mode === 'roster'} onclick={() => changeMode('roster')}>{t("花名册", "Roster")}</button></div></div>{/if}
   <div class:live-compact={compact}><PrimaryTabs items={primaryTabs} active={primary} onSelect={pickPrimary} />
-  {#if primary === "attendance"}<SecondaryTabs items={attendanceTabs.map((x) => ({ ...x, label: x.id === "matching" && unmatchedCount ? `${x.label} · ${unmatchedCount}` : x.id === "names" && nameChanges.length ? `${x.label} · ${nameChanges.length}` : x.label }))} active={secondary} onSelect={(id) => { secondary = id; }} />{/if}
+  {#if primary === "attendance"}<SecondaryTabs items={attendanceTabs.map((x) => ({ ...x, label: x.id === "matching" && matchingCount ? `${x.label} · ${matchingCount}` : x.id === "names" && nameChanges.length ? `${x.label} · ${nameChanges.length}` : x.label }))} active={secondary} onSelect={(id) => { secondary = id; }} />{/if}
   {#if primary === "attendance" && secondary === "matching"}
     <NameMatchingPanel rows={$record.rows || []} decisions={$stateValue.reconciliationDecisions || []} roster={$configs.roster || []} aliases={$configs.aliases || []} nameChanges={nameChanges} language={$language} onDecision={(d) => saveDecision(d)} onRevert={(id) => saveDecision(null, id)} />
   {:else}

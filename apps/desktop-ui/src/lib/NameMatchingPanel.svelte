@@ -2,15 +2,17 @@
   import Tooltip from "./common/Tooltip.svelte";
  import RosterPicker from './common/RosterPicker.svelte';
  import { toast } from './toast';
- import { getNameCandidates,getSharedNameSplitCandidates,getSplitSuggestionsForZoomName } from './name-matching';
+ import { getNameCandidates,getSharedNameSplitCandidates,getSplitSuggestionsForZoomName,getPendingMatchingIds,getRenameReviewIds,bareParticipantId } from './name-matching';
  export let rows:any[]=[]; export let decisions:any[]=[]; export let roster:any[]=[]; export let aliases:any[]=[]; export let nameChanges:any[]=[]; export let language='en'; export let readOnly=false;
  export let onDecision:(decision:any)=>Promise<void>=async()=>{}; export let onRevert:(id:string)=>Promise<void>=async()=>{};
  let expanded=new Set<string>(); let selected:Record<string,number|undefined>={}; let splitIds:Record<string,number[]>={}; let busy='';
- const t=(zh:string,en:string)=>language==='zh-CN'?zh:en;
+ const t=(zh:string,en:string)=>language.startsWith('zh')?zh:en;
  const norm=(s:string)=>s.toLocaleLowerCase().replace(/[\s\p{P}\p{S}\u3000]/gu,'');
  const label=(r:any)=>r.zoomName||r.screenName||r.nextScreenName||'—'; const idOf=(r:any)=>r.entityId||r.sessionParticipantId||'';
- $: pending=Array.from(new Map(rows.filter(r=>r.matchStatus==='unmatched').map(r=>[idOf(r),r])).values()).filter(r=>!decisions.some(d=>d.sessionParticipantId===idOf(r)&&['match','guest','split','name_change_keep_match'].includes(d.action)));
- $: renamed=(()=>{const by=new Map<string,any[]>();for(const c of nameChanges){const id=c.sessionParticipantId;if(!id||decisions.some(d=>d.sessionParticipantId===id&&['match','guest','split','name_change_keep_match'].includes(d.action)))continue;by.set(id,[...(by.get(id)||[]),c]);}return [...by].map(([id,cs])=>{const ordered=cs.slice().sort((a,b)=>Date.parse(a.timestamp||'')-Date.parse(b.timestamp||''));return {...ordered[ordered.length-1],previousScreenName:ordered[0].previousScreenName||ordered[0].previous_screen_name,nextScreenName:ordered[ordered.length-1].nextScreenName||ordered[ordered.length-1].next_screen_name,entityId:id,sessionParticipantId:id};});})();
+ $: pendingIds=getPendingMatchingIds(rows,nameChanges,decisions,roster,aliases);
+ $: pending=Array.from(new Map(rows.filter(r=>r.matchStatus==='unmatched'&&pendingIds.has(bareParticipantId(r))).map(r=>[idOf(r),r])).values());
+ $: renameReviewIds=getRenameReviewIds(nameChanges,rows,decisions,roster,aliases);
+ $: renamed=(()=>{const by=new Map<string,any[]>();for(const c of nameChanges){const id=bareParticipantId(c);if(!id||!renameReviewIds.has(id))continue;by.set(id,[...(by.get(id)||[]),c]);}return [...by].map(([id,cs])=>{const ordered=cs.slice().sort((a,b)=>Date.parse(a.timestamp||a.at||'')-Date.parse(b.timestamp||b.at||''));return {...ordered[ordered.length-1],previousScreenName:ordered[0].previousScreenName||ordered[0].previous_screen_name,nextScreenName:ordered[ordered.length-1].nextScreenName||ordered[ordered.length-1].next_screen_name,entityId:id,sessionParticipantId:id};});})();
  function suggestions(r:any){const shared=getSharedNameSplitCandidates(label(r),roster);const historical=getSplitSuggestionsForZoomName(label(r),decisions,roster);return shared.length>=2?shared:historical.length>=2?historical:[];}
  function candidates(r:any){return getNameCandidates(label(r),roster,aliases);}
  function currentMatch(r:any){const prior=aliases.find(a=>norm(a.zoomName||a.alias||'')===norm(r.previousScreenName||''));return r.personId?`matched · ${r.canonicalName||roster.find(p=>Number(p.personId)===Number(r.personId))?.canonicalName||r.personId}`:prior?`matched · ${roster.find(p=>Number(p.personId)===Number(prior.personId))?.canonicalName||prior.personId}`:'unmatched';}
@@ -22,7 +24,7 @@
  async function revert(d:any){try{await onRevert(d.id);toast.success(t(`已清除 ${d.zoomName} 的判定。`,`Cleared decision for ${d.zoomName}.`));}catch(e:any){toast.error(`${t('处理失败：','Action failed: ')}${e?.message||String(e)}`);}}
 </script>
 <section class="panel name-matching" data-testid="name-matching-panel">
- <div class="panel-title"><div><h2>{t('名称匹配','Name Matching')}</h2><p>{t('未匹配、名称变更与已处理决定','Unmatched names, name changes, and resolved decisions')}</p></div><span class="warning-count">{pending.length+renamed.length} {t('待处理','pending')}</span></div>
+ <div class="panel-title"><div><h2>{t('名称匹配','Name Matching')}</h2><p>{t('未匹配、名称变更与已处理决定','Unmatched names, name changes, and resolved decisions')}</p></div><span class="warning-count">{pendingIds.size} {t('待处理','pending')}</span></div>
  <h3>{t('待处理','Pending')}</h3>
  {#each pending as r (idOf(r))}{@const id=idOf(r)}{@const c=candidates(r)}{@const sug=suggestions(r)}
  <article class="match-card"><div class="match-heading"><b title={label(r)}>{label(r)}</b></div>
