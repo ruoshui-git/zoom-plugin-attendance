@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::applink::{CallbackOutcome, CallbackParams};
-use crate::{pkce, AuthError, Secret};
+use crate::{pkce, AuthError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectTarget {
@@ -49,11 +49,7 @@ pub fn parse_redirect(redirect_uri: &str) -> Result<RedirectTarget, AuthError> {
     })
 }
 
-pub struct Callback {
-    pub code: Secret,
-}
-
-pub struct LoopbackServer {
+pub(crate) struct LoopbackServer {
     listener: TcpListener,
     address: SocketAddr,
     path: String,
@@ -79,13 +75,6 @@ impl LoopbackServer {
 
     pub fn port(&self) -> u16 {
         self.address.port()
-    }
-
-    pub fn wait(&self, expected_state: &str, timeout: Duration) -> Result<Callback, AuthError> {
-        match self.wait_until(expected_state, Instant::now() + timeout)? {
-            CallbackOutcome::Code(code) => Ok(Callback { code }),
-            CallbackOutcome::Denied => Err(AuthError::Denied("Zoom sign-in was denied.".into())),
-        }
     }
 
     pub(crate) fn wait_until(
@@ -270,8 +259,13 @@ mod tests {
                 request(port, "/callback?code=abc%20123&state=corre").starts_with("HTTP/1.1 200")
             );
         });
-        let result = server.wait("correct", Duration::from_secs(5)).unwrap();
-        assert_eq!(result.code.expose(), "abc 123");
+        let CallbackOutcome::Code(code) = server
+            .wait_until("correct", Instant::now() + Duration::from_secs(5))
+            .unwrap()
+        else {
+            panic!("expected an authorization code");
+        };
+        assert_eq!(code.expose(), "abc 123");
         browser.join().unwrap();
     }
 
@@ -284,18 +278,19 @@ mod tests {
             assert!(response.starts_with("HTTP/1.1 400"));
             assert!(!response.contains("do-not-display"));
         });
-        let Err(error) = server.wait("correct", Duration::from_secs(5)) else {
-            panic!("denial must fail");
-        };
-        assert!(matches!(error, AuthError::Denied(_)));
-        assert!(!error.to_string().contains("do-not-display"));
+        assert_eq!(
+            server
+                .wait_until("correct", Instant::now() + Duration::from_secs(5))
+                .unwrap(),
+            CallbackOutcome::Denied,
+        );
         browser.join().unwrap();
     }
 
     #[test]
     fn redirect_deadline() {
         assert!(matches!(
-            listener().wait("state", Duration::ZERO),
+            listener().wait_until("state", Instant::now()),
             Err(AuthError::SignInTimeout)
         ));
     }

@@ -102,10 +102,6 @@ pub fn success(action: &str) -> Response {
     Json(json!({"ok":true,"action":action})).into_response()
 }
 
-pub fn denied() -> AuthError {
-    AuthError::Denied("Zoom sign-in was denied.".into())
-}
-
 fn link_registered() -> bool {
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ,
@@ -253,7 +249,7 @@ pub fn login(config: &Config, store: &TokenStore, timeout: Duration) -> Result<T
                 .finish_exchange(generation, result, |tokens| store.save(tokens))
                 .expect("the one-shot receiver owns the exchange")?)
         }
-        Accepted::Denied => Err(denied().into()),
+        Accepted::Denied => Err(AuthError::Denied.into()),
     }
 }
 
@@ -322,7 +318,10 @@ mod tests {
                 json!({"error":"state_mismatch"}),
             ),
             (
-                format!("org.attendflow.desktop:/oauth/callback?state={state}&code=fixture"),
+                format!(
+                    "org.attendflow.desktop:/oauth/callback?state={}&code=fixture",
+                    &state[..5]
+                ),
                 StatusCode::OK,
                 json!({"ok":true,"action":"oauth_callback"}),
             ),

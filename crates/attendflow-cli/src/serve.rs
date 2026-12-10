@@ -1808,7 +1808,7 @@ fn fail_waiting(a: &App, generation: Generation, error: &AuthError) {
 
 fn sign_in_failed(a: &App, error: &AuthError) {
     let (reason, detail) = match error {
-        AuthError::Denied(_) => ("sign_in_denied", "Zoom sign-in was denied."),
+        AuthError::Denied => ("sign_in_denied", "Zoom sign-in was denied."),
         AuthError::SignInTimeout => ("sign_in_timeout", "Timed out waiting for Zoom sign-in."),
         _ => ("sign_in_failed", "Zoom sign-in failed."),
     };
@@ -1818,7 +1818,7 @@ fn sign_in_failed(a: &App, error: &AuthError) {
 // The caller holds the auth lock through this transition and its UI update.
 fn handle_callback(a: &App, accepted: Accepted) {
     match accepted {
-        Accepted::Denied => sign_in_failed(a, &crate::link::denied()),
+        Accepted::Denied => sign_in_failed(a, &AuthError::Denied),
         Accepted::Exchange(exchange) => {
             let a = a.clone();
             std::thread::spawn(move || {
@@ -1843,8 +1843,8 @@ fn handle_callback(a: &App, accepted: Accepted) {
     }
 }
 
-/// Revokes the grant at Zoom (removing the app from the user's Zoom "Added apps"),
-/// deletes the local tokens and drops the SDK session. Attendance data is kept.
+/// Deletes local tokens, drops the SDK session and attempts to revoke Zoom access.
+/// Attendance data stays on this computer.
 async fn api_zoom_sign_out(State(a): State<App>, headers: HeaderMap) -> Response {
     if let Some(r) = strict_origin(&a, &headers) {
         return r;
@@ -1875,14 +1875,7 @@ fn sign_out(a: &App) -> Result<bool, AuthError> {
         tokens
     };
     // A slow revoke does not block callbacks or allow a stale exchange to save.
-    let revoked = tokens.is_some_and(|tokens| {
-        let revoke = |token| zoom_auth::token::revoke(&tokens.client_id, token).is_ok();
-        let revoked = revoke(&tokens.access_token) || tokens.refresh_token.as_ref().is_some_and(revoke);
-        if !revoked {
-            log::info!("Zoom token revocation failed after clearing local tokens");
-        }
-        revoked
-    });
+    let revoked = tokens.as_ref().is_some_and(zoom_auth::revoke_grant);
     a.link.auth.lock().unwrap().signing_out = false;
     Ok(revoked)
 }

@@ -506,4 +506,37 @@ mod tests {
             Ok(Accepted::Denied)
         ));
     }
+
+    #[test]
+    fn each_loopback_attempt_gets_its_own_ephemeral_port() {
+        let cfg = OAuthConfig {
+            redirect_uri: "http://127.0.0.1:47811/callback".into(),
+            ..web()
+        };
+        let start =
+            |cfg: &OAuthConfig| Attempts::default().begin(cfg, Mode::Loopback, RECEIVE_TIMEOUT);
+        let first = start(&cfg).unwrap().unwrap();
+        let second = start(&cfg).unwrap().unwrap();
+        let redirect = |started: &Started| {
+            let url = url::Url::parse(started.authorize_url.expose()).unwrap();
+            let (_, redirect) = url
+                .query_pairs()
+                .find(|(key, _)| key == "redirect_uri")
+                .unwrap();
+            url::Url::parse(&redirect).unwrap()
+        };
+        let first_redirect = redirect(&first);
+        assert_eq!(
+            (first_redirect.host_str(), first_redirect.path()),
+            (Some("127.0.0.1"), "/callback")
+        );
+        assert_ne!(first_redirect.port(), redirect(&second).port());
+        assert!(matches!(
+            start(&OAuthConfig {
+                client_id: " ".into(),
+                ..cfg
+            }),
+            Err(AuthError::Config(_))
+        ));
+    }
 }

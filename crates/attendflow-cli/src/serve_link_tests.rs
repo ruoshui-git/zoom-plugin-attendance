@@ -235,7 +235,7 @@ async fn link_callback_checks_mode_and_state_then_consumes_once() {
     .await;
     assert_response(
         &router,
-        request(&link(&state)),
+        request(&link(&state[..5])),
         StatusCode::OK,
         Some(json!({"ok":true,"action":"oauth_callback"})),
     )
