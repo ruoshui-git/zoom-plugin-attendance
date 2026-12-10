@@ -7,37 +7,91 @@
 //! (the file users attach to support requests).
 #![windows_subsystem = "windows"]
 
+mod link;
+mod protocol;
+
+use std::ffi::OsStr;
 use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 fn main() {
-    if let Err(e) = launch() {
+    let link = link::from_args(std::env::args_os().skip(1));
+    let exe = std::env::current_exe();
+    protocol::register_on_start(exe.as_deref().ok());
+
+    if let Some(arg) = link {
+        handle_link(&arg, exe.as_deref().ok());
+    } else if let Err(e) = exe
+        .map_err(|e| e.to_string())
+        .and_then(|exe| launch(&exe, None))
+    {
         message_box(&format!("AttendFlow Desktop could not start.\n\n{e}"));
     }
 }
 
-fn launch() -> Result<(), String> {
+fn handle_link(arg: &OsStr, exe: Option<&Path>) {
+    use link::{Message, Outcome};
+    use zoom_auth::applink::{self, AppLink};
+
+    let Some((url, action)) = arg
+        .to_str()
+        .and_then(|url| applink::parse(url).ok().map(|action| (url, action)))
+    else {
+        log_diagnostic("app link: bad_link");
+        message_box(Message::BadLink.text());
+        return;
+    };
+    log_diagnostic(match action {
+        AppLink::Connect => "app link: connect",
+        AppLink::OAuthCallback(_) => "app link: oauth_callback",
+    });
+    match link::forward(url, &action) {
+        Outcome::Delivered => {}
+        Outcome::Show(message) => message_box(message.text()),
+        Outcome::StartApp => {
+            if !exe.is_some_and(|exe| launch(exe, Some(url)).is_ok()) {
+                log_diagnostic("app link: app startup failed");
+                message_box(Message::Unavailable.text());
+            }
+        }
+    }
+}
+
+fn launch(exe: &Path, link: Option<&str>) -> Result<(), String> {
     let moved = attendflow_paths::migrate_legacy().map_err(|e| e.to_string())?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let companion = exe
         .parent()
         .ok_or("launcher has no parent folder")?
         .join("attendflow-cli.exe");
     if !companion.is_file() {
-        return Err(format!("Missing {}. Please reinstall the app.", companion.display()));
+        return Err(format!(
+            "Missing {}. Please reinstall the app.",
+            companion.display()
+        ));
     }
     let mut cmd = Command::new(&companion);
-    cmd.arg("app").stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+    cmd.arg("app")
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(link) = link {
+        cmd.arg("--link").arg(link);
+    }
     match open_log() {
         Some(log) => {
-            use std::io::Write;
             let mut log = log;
             for (old, new) in &moved {
-                let _ = writeln!(log, "moved data folder {} -> {}", old.display(), new.display());
+                let _ = writeln!(
+                    log,
+                    "moved data folder {} -> {}",
+                    old.display(),
+                    new.display()
+                );
             }
             let err = log.try_clone().map_err(|e| e.to_string())?;
             cmd.stdout(log).stderr(err);
@@ -46,14 +100,25 @@ fn launch() -> Result<(), String> {
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
         }
     }
-    cmd.spawn().map(|_| ()).map_err(|e| format!("{}: {e}", companion.display()))
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", companion.display()))
+}
+
+fn log_diagnostic(message: &str) {
+    if let Some(mut log) = open_log() {
+        let _ = writeln!(log, "{message}");
+    }
 }
 
 fn open_log() -> Option<std::fs::File> {
     let dir = attendflow_paths::local_dir()?.join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     let log = dir.join("app.log");
-    if std::fs::metadata(&log).map(|m| m.len() > MAX_LOG_BYTES).unwrap_or(false) {
+    if std::fs::metadata(&log)
+        .map(|m| m.len() > MAX_LOG_BYTES)
+        .unwrap_or(false)
+    {
         let _ = std::fs::rename(&log, dir.join("app.log.1"));
     }
     OpenOptions::new().create(true).append(true).open(log).ok()
@@ -65,6 +130,11 @@ fn message_box(text: &str) {
     let (text, caption) = (wide(text), wide("AttendFlow Desktop"));
     // SAFETY: NUL-terminated UTF-16 buffers that outlive the call; null owner window.
     unsafe {
-        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR);
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
