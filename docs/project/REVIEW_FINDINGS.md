@@ -19,3 +19,18 @@ Every finding is recorded with its severity, its disposition and the change that
 | ZRC-09 | Medium | Site layout's language redirect; auto-open fallback; headers | Accepted | v1.1 §3 |
 | ZRC-10 | Medium | CLI registration, alternate ports, focus, messages | Accepted | v1.1 §6–7 |
 | ZRC-11 | Medium | Config precedence; dev secret; effective ID check | Accepted | v1.1 §1, §8, D-012; root preflight `config show` on the ZIP |
+
+## Review ZR1: integration/zr (`485021a`) + zoom-tracker desktop-oauth-pages (`df974ec`)
+
+**Reviewer:** codex_ws5 / gpt-6.2-sol, task `c274c02f`, 2026-12-10. **Verdict:** merge with fixes.
+
+| ID | Sev | Finding (short) | Disposition | Resolution |
+|---|---|---|---|---|
+| ZR1-01 | High | Landing page has no download button (zip/Store URLs empty) | Declined for now: linking the zip publicly before Marketplace approval conflicts with Zoom API terms §6.1 (publishing-status decision). Reviewers get the zip from the test plan; the page offers early access by email. Owner may decide otherwise | — |
+| ZR1-02 | High | Auth lock held across ShellExecute | Accepted | ZR.4 |
+| ZR1-03 | Medium | CLI `auth login` releases port before exchange/save | Accepted | ZR.4 |
+| ZR1-04 | Medium | Loopback listener survives invalidation; success page before acceptance | Accepted | ZR.4 |
+| ZR1-05 | Low | Expired waiting attempt swallows a retry until the timeout thread runs | Accepted | ZR.4 |
+| ZR1-06 | Low | Loopback accepts before full request head | Accepted | ZR.4 |
+| ZR1-07 | Low | Rust and website fixtures are separate | Declined: cross-repo shared fixtures add coupling; root's live end-to-end test (deployed page → app) covers the pair | — |
+| ZR1-08 | Low | SETUP.md stale (loopback allow list, client secret) | Already fixed | `zr-docs@0685506` |
