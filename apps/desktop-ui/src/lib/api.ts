@@ -683,7 +683,13 @@ export async function zoomSignIn() {
     () => null,
   );
   if (!response?.ok) {
-    toast.error(t("无法开始登录", "Could not start sign-in"));
+    const data = await response?.json().catch(() => null);
+    toast.error(data?.error === "web_sign_in_needs_port_47812"
+      ? t(
+          "网页登录需要端口 47812。请在桌面应用中登录、运行 attendflow-cli auth login，或配置本机回环重定向。",
+          "Web sign-in needs port 47812. Sign in from the desktop app, run attendflow-cli auth login, or configure a loopback redirect.",
+        )
+      : t("无法开始登录", "Could not start sign-in"));
   }
 }
 export async function zoomSignOut() {

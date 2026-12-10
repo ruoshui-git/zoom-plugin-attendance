@@ -6,7 +6,8 @@ import ConfigWorkspace from "./ConfigWorkspace.svelte";
 import RecordsPage from "../pages/RecordsPage.svelte";
 import RecordDetail from "../pages/records/RecordDetail.svelte";
 import * as stores from "./stores";
-import { loadConfig, saveSettings, switchMode } from "./api";
+import { loadConfig, saveSettings, switchMode, zoomSignIn } from "./api";
+import { setUiLanguage, uiLanguage } from "./i18n-core";
 import { toast } from "./toast";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -14,6 +15,23 @@ const toastTexts = () => get(toast).map((item: any) => `${item.type}:${item.mess
 
 describe("action feedback (busy states and toasts)", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); toast.clear(); });
+
+  it.each([
+    ["en", "Web sign-in needs port 47812. Sign in from the desktop app"],
+    ["zh-CN", "网页登录需要端口 47812。请在桌面应用中登录"],
+  ] as const)("explains the web sign-in port requirement in %s", async (language, message) => {
+    const previousLanguage = get(uiLanguage);
+    try {
+      setUiLanguage(language);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(
+        JSON.stringify({ error: "web_sign_in_needs_port_47812" }), { status: 409 },
+      )));
+      await zoomSignIn();
+      expect(toastTexts()).toEqual([expect.stringContaining(`error:${message}`)]);
+    } finally {
+      setUiLanguage(previousLanguage);
+    }
+  });
 
   async function openAddRoster() {
     render(ConfigWorkspace, { language: "en", roster: [], aliases: [] });
