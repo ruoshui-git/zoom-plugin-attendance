@@ -1810,7 +1810,26 @@ fn launch_sign_in_browser(
     reopened: bool,
     open: impl FnOnce(&str) -> Result<(), AuthError>,
 ) -> Response {
-    if open(url).is_err_and(|error| fail_waiting(a, generation, &error)) {
+    let failed = match open(url) {
+        Ok(()) => {
+            a.link.auth.lock().unwrap().browser_opened = Some(generation);
+            false
+        }
+        // A failed reopen leaves the attempt waiting: the earlier Zoom tab can still finish it.
+        Err(_) if reopened => a.link.auth.lock().unwrap().attempts.waiting_url(Instant::now())
+            .is_some_and(|(waiting, _)| waiting == generation),
+        // A failed first launch ends the attempt unless a concurrent reopen showed the page.
+        Err(error) => {
+            let mut auth = a.link.auth.lock().unwrap();
+            if auth.browser_opened != Some(generation) && auth.attempts.fail_waiting(generation) {
+                sign_in_failed(a, &error);
+                true
+            } else {
+                false
+            }
+        }
+    };
+    if failed {
         return (StatusCode::CONFLICT, Json(json!({"error":"sign_in_failed"}))).into_response();
     }
     let body = if reopened {

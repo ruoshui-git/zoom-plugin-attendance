@@ -81,6 +81,8 @@ pub struct AuthState {
     pub signing_out: bool,
     /// Invalidates SDK work and refreshes started before a sign-in or sign-out.
     pub revision: u64,
+    /// The last attempt whose authorize page a browser launch showed.
+    pub browser_opened: Option<zoom_auth::attempt::Generation>,
 }
 
 impl AuthState {

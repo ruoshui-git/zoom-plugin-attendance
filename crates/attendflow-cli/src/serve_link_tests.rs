@@ -391,6 +391,72 @@ fn browser_open_leaves_auth_unlocked_and_late_failure_preserves_callback() {
     }
 }
 
+fn matching_callback(url: &str) -> zoom_auth::applink::Callback {
+    let AppLink::OAuthCallback(callback) = zoom_auth::applink::parse(&format!(
+        "org.attendflow.desktop:/oauth/callback?code=fixture&state={}",
+        state(url),
+    ))
+    .unwrap() else {
+        panic!("expected callback")
+    };
+    callback
+}
+
+#[test]
+fn failed_reopen_keeps_the_waiting_attempt_for_the_first_tab() {
+    let app = app(RECEIVER_PORT);
+    let started = begin(&app, Mode::Web);
+    let response = start_sign_in(
+        &app,
+        || panic!("config reloaded"),
+        |_| false,
+        |_| Err(AuthError::Config("fixture browser failure".into())),
+    );
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let mut auth = app.link.auth.lock().unwrap();
+    assert!(auth.attempts.waiting_url(Instant::now()).is_some());
+    assert!(matches!(
+        auth.attempts
+            .accept_web(matching_callback(started.authorize_url.expose())),
+        Ok(Accepted::Exchange(_))
+    ));
+}
+
+#[test]
+fn failed_first_launch_ends_the_attempt_unless_a_reopen_showed_the_page() {
+    let failing = app(RECEIVER_PORT);
+    let response = start_sign_in(
+        &failing,
+        || Ok(config(Mode::Web)),
+        |_| false,
+        |_| Err(AuthError::Config("fixture browser failure".into())),
+    );
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(!failing.link.auth.lock().unwrap().attempts.is_active());
+    assert_eq!(failing.link.status.lock().unwrap().reason, "sign_in_failed");
+
+    let app = app(RECEIVER_PORT);
+    let mut first_url = String::new();
+    let response = start_sign_in(
+        &app,
+        || Ok(config(Mode::Web)),
+        |_| false,
+        |url| {
+            first_url = url.into();
+            // A second Connect arrives while the first launch is still failing.
+            let reopened = start_sign_in(&app, || panic!("config reloaded"), |_| false, |_| Ok(()));
+            assert_eq!(reopened.status(), StatusCode::ACCEPTED);
+            Err(AuthError::Config("fixture browser failure".into()))
+        },
+    );
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let mut auth = app.link.auth.lock().unwrap();
+    assert!(matches!(
+        auth.attempts.accept_web(matching_callback(&first_url)),
+        Ok(Accepted::Exchange(_))
+    ));
+}
+
 #[test]
 fn sign_in_retries_after_deadline_without_waiting_for_timeout_worker() {
     let app = app(RECEIVER_PORT);
