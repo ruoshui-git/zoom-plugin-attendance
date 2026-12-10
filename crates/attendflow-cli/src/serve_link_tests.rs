@@ -333,6 +333,29 @@ fn connect_reopens_waiting_and_does_not_open_signed_in_or_exchanging() {
 }
 
 #[test]
+fn connect_starts_a_web_sign_in_when_signed_out() {
+    let app = app(RECEIVER_PORT);
+    let mut opened = String::new();
+    let response = start_sign_in(
+        &app,
+        || Ok(config(Mode::Web)),
+        |_| false,
+        |url| {
+            opened = url.into();
+            Ok(())
+        },
+    );
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(app.link.status.lock().unwrap().state, ZoomState::SigningIn);
+    let auth = app.link.auth.lock().unwrap();
+    assert_eq!(auth.attempts.waiting_url().unwrap().expose(), opened);
+    let url = url::Url::parse(&opened).unwrap();
+    assert!(url
+        .query_pairs()
+        .any(|(name, value)| name == "redirect_uri" && value == WEB_REDIRECT_URI));
+}
+
+#[test]
 fn old_timeout_and_sdk_status_cannot_overwrite_a_replacement() {
     let app = app(RECEIVER_PORT);
     let old = begin(&app, Mode::Web);
@@ -359,4 +382,41 @@ fn old_timeout_and_sdk_status_cannot_overwrite_a_replacement() {
         ZoomStatus::new(ZoomState::Connected, ""),
     );
     assert_eq!(app.link.status.lock().unwrap().reason, "sign_in_timeout");
+}
+
+#[test]
+fn sdk_refresh_saves_only_if_the_auth_revision_is_still_current() {
+    let app = app(RECEIVER_PORT);
+    let store = TokenStore::new(std::env::temp_dir().join(format!(
+        "attendflow-refresh-test-{}-{}.dpapi",
+        std::process::id(),
+        now()
+    )));
+    let tokens = |access: &str| TokenSet {
+        client_id: "test-client".into(),
+        access_token: zoom_auth::Secret::new(access),
+        refresh_token: Some(zoom_auth::Secret::new("fixture-refresh")),
+        scope: String::new(),
+        expires_at: 0,
+    };
+    store.save(&tokens("original")).unwrap();
+    let current = sdk_tokens(&app, 0, &store, "test-client", true, |client, token| {
+        assert_eq!(client, "test-client");
+        assert_eq!(token.expose(), "fixture-refresh");
+        Ok(tokens("fresh"))
+    });
+    assert!(current.is_ok());
+    assert_eq!(
+        store.load().unwrap().unwrap().access_token.expose(),
+        "fresh"
+    );
+    let stale = sdk_tokens(&app, 0, &store, "test-client", true, |_, _| {
+        let mut auth = app.link.auth.lock().unwrap();
+        auth.attempts.invalidate();
+        auth.revision += 1;
+        store.clear().unwrap();
+        Ok(tokens("obsolete"))
+    });
+    assert!(matches!(stale, Err(AuthError::NotSignedIn)));
+    assert!(store.load().unwrap().is_none());
 }

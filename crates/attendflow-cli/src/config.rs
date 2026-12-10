@@ -56,7 +56,7 @@ impl Source {
 fn effective(env: &str, file: &str, builtin: &str) -> (String, Source) {
     for (value, source) in [(env, Source::Env), (file, Source::File)] {
         if !value.trim().is_empty() {
-            return (value.trim().into(), source);
+            return (value.into(), source);
         }
     }
     (builtin.trim().into(), Source::BuiltIn)
@@ -92,6 +92,7 @@ impl Config {
     fn resolve(mut self, env: impl Fn(&str) -> String, builtin_id: &str) -> Result<Self> {
         (self.client_id, self.client_id_source) =
             effective(&env("ATTENDFLOW_CLIENT_ID"), &self.client_id, builtin_id);
+        self.client_id = self.client_id.trim().into();
         let (redirect, source) = effective(
             &env("ATTENDFLOW_REDIRECT_URI"),
             &self.redirect_uri,

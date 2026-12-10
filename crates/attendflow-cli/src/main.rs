@@ -81,7 +81,7 @@ enum Cmd {
     },
     /// Run the local companion HTTP and WebSocket server.
     Serve {
-        #[arg(long, default_value_t = 47812)] port: u16,
+        #[arg(long, default_value_t = zoom_auth::applink::RECEIVER_PORT)] port: u16,
         #[arg(long)] ui: Option<std::path::PathBuf>,
         #[arg(long)] open: bool,
         #[arg(long = "allow-origin")] allow_origin: Vec<String>,
@@ -113,7 +113,7 @@ enum ConfigCmd {
 enum AuthCmd {
     /// Open the browser, sign in, store tokens with DPAPI.
     Login {
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = zoom_auth::attempt::RECEIVE_TIMEOUT.as_secs())]
         timeout: u64,
     },
     /// Show whether tokens exist (never prints them).
@@ -149,8 +149,12 @@ fn run(cli: Cli) -> Result<()> {
             ConfigCmd::Init { client_id, redirect_uri, loopback_redirect } => {
                 let cfg = Config {
                     client_id: client_id.trim().into(),
-                    redirect_uri: if redirect_uri.trim().is_empty() { config::DEFAULT_REDIRECT_URI.into() } else { redirect_uri.trim().into() },
-                    loopback_redirect_uri: loopback_redirect.unwrap_or_default().trim().into(),
+                    redirect_uri: if redirect_uri.trim().is_empty() {
+                        config::DEFAULT_REDIRECT_URI.into()
+                    } else {
+                        redirect_uri
+                    },
+                    loopback_redirect_uri: loopback_redirect.filter(|uri| !uri.trim().is_empty()).unwrap_or_default(),
                     domain: config::DEFAULT_DOMAIN.into(),
                     ..Config::default()
                 };
@@ -175,10 +179,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Lab { log, script, exec } => lab(log, script, exec),
         Cmd::Serve { port, ui, open, allow_origin, fake } => serve::run(port, ui, open, allow_origin, fake),
         Cmd::App { link } => {
-            if let Some(input) = &link {
-                if !matches!(zoom_auth::applink::parse(input), Ok(zoom_auth::applink::AppLink::Connect)) {
-                    bail!("bad_link");
-                }
+            if link.as_deref().is_some_and(|input| {
+                !matches!(zoom_auth::applink::parse(input), Ok(zoom_auth::applink::AppLink::Connect))
+            }) {
+                bail!("bad_link");
             }
             serve::app(link.is_some())
         }
@@ -208,8 +212,6 @@ fn auth(cmd: AuthCmd) -> Result<()> {
             if cfg.client_id.is_empty() {
                 bail!("client_id not configured: run `attendflow-cli config init --client-id <ID>`");
             }
-            println!("Opening the browser for Zoom sign-in.");
-            println!("Sign in as the SAME user that is signed in to Zoom Workplace.");
             let t = link::login(&cfg, &store, Duration::from_secs(timeout))?;
             println!("Signed in. Scopes granted: {}", t.scope);
             if !t.has_scope(zoom_auth::PLUGIN_SDK_SCOPE) {
@@ -242,7 +244,7 @@ fn auth(cmd: AuthCmd) -> Result<()> {
                 match (had, revoked) {
                     (false, _) => "no tokens stored",
                     (true, true) => "signed out: access revoked at Zoom, local tokens deleted",
-                    (true, false) => "local tokens deleted (Zoom revocation failed; remove the app under Zoom > Added apps)",
+                    (true, false) => "signed out on this computer. To remove access fully, go to Zoom App Marketplace > Manage > Added Apps.",
                 }
             );
             Ok(())

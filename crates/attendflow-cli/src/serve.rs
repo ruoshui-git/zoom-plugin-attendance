@@ -743,13 +743,18 @@ fn bind_server(port: u16) -> anyhow::Result<std::net::TcpListener> {
         .with_context(|| format!("could not bind port {port} (is AttendFlow Desktop already running?)"))
 }
 
+struct NativeStartup {
+    ready: mpsc::SyncSender<App>,
+    window_started: tokio::sync::oneshot::Receiver<()>,
+}
+
 fn run_bound(
     listener: std::net::TcpListener,
     ui: Option<PathBuf>,
     open: bool,
     allowed: Vec<String>,
     fake: bool,
-    native: Option<(mpsc::SyncSender<App>, tokio::sync::oneshot::Receiver<()>)>,
+    native: Option<NativeStartup>,
 ) -> anyhow::Result<()> {
     let port = listener.local_addr()?.port();
     let ui = ui.or_else(|| {
@@ -821,7 +826,7 @@ fn run_bound(
         if fake {
             seed_fake_meeting(&app);
         }
-        if let Some((ready, window_started)) = native {
+        if let Some(NativeStartup { ready, window_started }) = native {
             ready.send(app.clone()).map_err(|_| anyhow::anyhow!("window startup cancelled"))?;
             window_started.await.context("window startup cancelled")?;
         }
@@ -923,8 +928,9 @@ pub fn app(connect: bool) -> anyhow::Result<()> {
     let url = format!("http://127.0.0.1:{RECEIVER_PORT}/");
     let (ready, server_ready) = mpsc::sync_channel(1);
     let (window_started, window_ready) = tokio::sync::oneshot::channel();
+    let native = NativeStartup { ready, window_started: window_ready };
     std::thread::spawn(move || {
-        if let Err(e) = run_bound(listener, Some(ui), false, vec![], false, Some((ready, window_ready))) {
+        if let Err(e) = run_bound(listener, Some(ui), false, vec![], false, Some(native)) {
             log::error!("app server stopped: {e:#}");
         }
     });
@@ -1189,7 +1195,14 @@ fn request_self_role(a: &App) {
     }
 }
 
-fn sdk_tokens(a: &App, revision: u64, store: &TokenStore, client_id: &str, force: bool) -> Result<TokenSet, AuthError> {
+fn sdk_tokens(
+    a: &App,
+    revision: u64,
+    store: &TokenStore,
+    client_id: &str,
+    force: bool,
+    refresh: impl FnOnce(&str, &zoom_auth::Secret) -> Result<TokenSet, AuthError>,
+) -> Result<TokenSet, AuthError> {
     let tokens = {
         let auth = a.link.auth.lock().unwrap();
         if !auth.sdk_current(revision) {
@@ -1205,8 +1218,8 @@ fn sdk_tokens(a: &App, revision: u64, store: &TokenStore, client_id: &str, force
     if !force && !tokens.is_expired(Duration::from_secs(120)) {
         return Ok(tokens);
     }
-    let refresh = tokens.refresh_token.as_ref().ok_or(AuthError::NotSignedIn)?;
-    let fresh = zoom_auth::token::refresh(client_id, refresh).map_err(|error| match error {
+    let refresh_token = tokens.refresh_token.as_ref().ok_or(AuthError::NotSignedIn)?;
+    let fresh = refresh(client_id, refresh_token).map_err(|error| match error {
         AuthError::TokenEndpoint { status, .. } => AuthError::TokenEndpoint {
             status,
             detail: "Zoom token refresh failed".into(),
@@ -1248,7 +1261,7 @@ fn sdk_loop(a: App) {
         let mut pause_secs = 5;
         match start_session_with_tokens(|store, client_id| {
             sdk_client_id = client_id.into();
-            sdk_tokens(&a, revision, store, client_id, false)
+            sdk_tokens(&a, revision, store, client_id, false, zoom_auth::token::refresh)
         }) {
             Ok((session, rx)) => {
                 let auth = a.link.auth.lock().unwrap();
@@ -1288,7 +1301,7 @@ fn sdk_loop(a: App) {
                                     let grant_gone = reason == "auth_failed"
                                         && matches!(
                                             zoom_auth::TokenStore::open_default()
-                                                .and_then(|s| sdk_tokens(&a, revision, &s, &sdk_client_id, true)),
+                                                .and_then(|s| sdk_tokens(&a, revision, &s, &sdk_client_id, true, zoom_auth::token::refresh)),
                                             Err(zoom_auth::AuthError::NotSignedIn)
                                                 | Err(zoom_auth::AuthError::TokenEndpoint {
                                                     status: 400..=499,

@@ -214,8 +214,12 @@ pub fn login(config: &Config, store: &TokenStore, timeout: Duration) -> Result<T
     let started = attempts
         .begin(&config.oauth(), config.mode(), timeout)?
         .expect("a new receiver has no active sign-in");
+    let open = || {
+        println!("Opening the browser for Zoom sign-in. Use the same account as Zoom Workplace.");
+        open_browser(started.authorize_url.expose())
+    };
     let (mut attempts, accepted) = if let Some(loopback) = started.loopback {
-        open_browser(started.authorize_url.expose())?;
+        open()?;
         let callback = loopback.wait()?;
         let accepted = attempts
             .accept_loopback(started.generation, callback)
@@ -234,7 +238,7 @@ pub fn login(config: &Config, store: &TokenStore, timeout: Duration) -> Result<T
             completed,
             started.generation,
             started.deadline,
-            || open_browser(started.authorize_url.expose()),
+            open,
         ))?;
         let attempts = std::mem::take(&mut receiver.lock().unwrap().attempts);
         (attempts, accepted)
