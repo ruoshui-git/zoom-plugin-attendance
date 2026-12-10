@@ -80,7 +80,8 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Approved by:** root (owner may object).
 
 ## D-016: Upgrade rusqlite before the reviewer build (2026-12-10)
-- **Decision:** after ZR merges, a separate task upgrades `rusqlite` 0.32 → 0.41+ (`libsqlite3-sys` ≥ 0.39, SQLite ≥ 3.54) to clear RUSTSEC-2026-0459 / Dependabot #17, then the reviewer zip is built.
+- **Decision:** after ZR merges, a separate task upgrades `rusqlite` 0.32 → 0.41+ (`libsqlite3-sys` ≥ 0.39, SQLite ≥ 3.54) to clear RUSTSEC-2026-0459, then the reviewer zip is built.
+- **Correction (2026-12-10):** Dependabot #17 is not this advisory; it is GHSA-8wcq-xq25-7fhm in `cookie` < 0.18.3 (via `wry`), which only affects processes that `fork()` (never on Windows). `cookie` was bumped to 0.18.3 anyway so the alert list Zoom's reviewers see is clean. Done in ZR.6 (rusqlite 0.44) and the cookie bump.
 - **Why:** the advisory needs a crafted database + `-wal` pair, and the app opens only its own `data.db`, so real risk is low; but Zoom's security review looks at open Dependabot alerts, and the fix is a dependency bump.
 - **Approved by:** root (owner may object).
 
