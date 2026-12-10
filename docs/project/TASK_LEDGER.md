@@ -9,3 +9,4 @@ Root adds a row when it delegates and updates it on completion. A retry gets a s
 | ZRC | Independent review of CONTRACTS.md v1.0 | Windows (shared, read-only) | codex_ws5 / gpt-6.2-sol | `5cb46792` | report: 4 High, 7 Medium → v1.1 | Done |
 | ZR.1 | Desktop orchestrator: ZR-2..ZR-5 (phase 0 zoom-auth, slice A cli, slice B launcher/MSIX) | Windows (worktree) | codex_ws1 / gpt-6.2-sol high | `87cd7d8e` | `integration/zr` | Running |
 | ZR.2 | Website callback + connect pages (ZR-6, ZR-7) | zoom-tracker (shared + cd) | codex_ws2 / gpt-6.2-sol high | `f5d18ab8` | zoom-tracker `desktop-oauth-pages` (commit only) | Running |
+| ZR.3 | Docs + reviewer replies (ZR-8, desktop repo part) | Windows | root | — | `zr-docs@0685506` (unmerged) | In progress: remaining = zoom-tracker www/docs sign-out + privacy wording (after ZR.2), owner's untracked `docs/publishing/review/*` (after code lands) |
