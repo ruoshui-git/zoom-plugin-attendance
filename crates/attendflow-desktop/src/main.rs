@@ -112,8 +112,22 @@ fn log_diagnostic(message: &str) {
 }
 
 fn open_log() -> Option<std::fs::File> {
-    let dir = attendflow_paths::local_dir()?.join("logs");
-    std::fs::create_dir_all(&dir).ok()?;
+    open_log_in(&attendflow_paths::local_dir()?)
+}
+
+fn open_log_in(app_dir: &Path) -> Option<std::fs::File> {
+    let legacy_dir = app_dir.with_file_name(attendflow_paths::LEGACY_DIR);
+    let dir = if !app_dir.exists() && legacy_dir.is_dir() {
+        // A diagnostic may precede app startup. Creating the new data root here
+        // would cause migrate_legacy to skip the user's old data.
+        let dir = legacy_dir.join("logs");
+        let _ = std::fs::create_dir(&dir);
+        dir
+    } else {
+        let dir = app_dir.join("logs");
+        std::fs::create_dir_all(&dir).ok()?;
+        dir
+    };
     let log = dir.join("app.log");
     if std::fs::metadata(&log)
         .map(|m| m.len() > MAX_LOG_BYTES)
@@ -136,5 +150,37 @@ fn message_box(text: &str) {
             caption.as_ptr(),
             MB_OK | MB_ICONERROR,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn diagnostic_log_preserves_legacy_data_migration() {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let base = std::env::current_dir().unwrap().join(format!(
+            "launcher-log-test-{:032x}",
+            u128::from_ne_bytes(random)
+        ));
+        let legacy = base.join(attendflow_paths::LEGACY_DIR);
+        let app = base.join(attendflow_paths::APP_DIR);
+        fs::create_dir_all(&legacy).unwrap();
+
+        writeln!(open_log_in(&app).unwrap(), "app link: connect").unwrap();
+        assert!(!app.exists());
+        assert!(attendflow_paths::migrate_in(&base).unwrap().is_some());
+        writeln!(open_log_in(&app).unwrap(), "app link: oauth_callback").unwrap();
+
+        let path = app.join("logs").join("app.log");
+        let log = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        fs::remove_dir(&app).unwrap();
+        fs::remove_dir(&base).unwrap();
+        assert_eq!(log, "app link: connect\napp link: oauth_callback\n");
     }
 }
