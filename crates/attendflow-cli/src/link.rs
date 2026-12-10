@@ -135,7 +135,7 @@ async fn receive_login_link(
 ) -> Response {
     let callback = match read_link(request, RECEIVER_PORT).await {
         Ok(AppLink::OAuthCallback(callback)) => callback,
-        Ok(AppLink::Connect) => return read_error(StatusCode::BAD_REQUEST),
+        Ok(AppLink::Connect | AppLink::Focus) => return read_error(StatusCode::BAD_REQUEST),
         Err(status) => return read_error(status),
     };
     let mut receiver = receiver.lock().unwrap();

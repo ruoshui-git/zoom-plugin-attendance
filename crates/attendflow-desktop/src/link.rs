@@ -94,7 +94,7 @@ fn forward_to(
                 .flatten()
                 .unwrap_or(unavailable),
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => match action {
-                AppLink::Connect => Outcome::StartApp,
+                AppLink::Connect | AppLink::Focus => Outcome::StartApp,
                 AppLink::OAuthCallback(_) => Outcome::Show(Message::NoPendingSignIn),
             },
             _ => unavailable,
@@ -234,9 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn refused_connection_only_starts_the_app_for_connect() {
+    fn refused_connection_starts_the_app_only_for_connect_and_focus() {
         let (listener, addr) = local_listener();
         drop(listener);
+        // A plain start probes with the focus link, so refusal must be quick:
+        // default Winsock SYN retries would add about two seconds.
+        let started = std::time::Instant::now();
         assert_eq!(
             forward_to(
                 addr,
@@ -255,6 +258,16 @@ mod tests {
             ),
             Outcome::Show(Message::NoPendingSignIn)
         );
+        assert_eq!(
+            forward_to(
+                addr,
+                applink::FOCUS_LINK,
+                &applink::parse(applink::FOCUS_LINK).unwrap(),
+                RESPONSE_TIMEOUT
+            ),
+            Outcome::StartApp
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

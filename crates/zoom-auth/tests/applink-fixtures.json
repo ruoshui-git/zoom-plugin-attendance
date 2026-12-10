@@ -1,5 +1,9 @@
 [
   {"url":"org.attendflow.desktop:/connect","result":"connect"},
+  {"url":"org.attendflow.desktop:/focus","result":"focus"},
+  {"url":"org.attendflow.desktop:/focus?code=a&code=b","result":"focus"},
+  {"url":"org.attendflow.desktop://focus","result":"bad_link"},
+  {"url":"org.attendflow.desktop:/Focus","result":"bad_link"},
   {"url":"ORG.ATTENDFLOW.DESKTOP:/connect?code=a&code=b","result":"connect"},
   {"url":"org.attendflow.desktop:/connect?","suffix":"x","repeat":4064,"result":"connect"},
   {"url":"org.attendflow.desktop:/connect?","suffix":"x","repeat":4065,"result":"bad_link"},

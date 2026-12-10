@@ -27,12 +27,25 @@ fn main() {
 
     if let Some(arg) = link {
         handle_link(&arg, exe.as_deref().ok());
+    } else if focus_running_app() {
+        // A plain second start brings the running window to the front.
     } else if let Err(e) = exe
         .map_err(|e| e.to_string())
         .and_then(|exe| launch(&exe, None))
     {
         message_box(&format!("AttendFlow Desktop could not start.\n\n{e}"));
     }
+}
+
+/// True when a running app took the focus request. Anything else (nothing
+/// listening, busy, unexpected listener) falls through to a normal start, which
+/// exits by itself if another app owns the port.
+fn focus_running_app() -> bool {
+    use zoom_auth::applink::{AppLink, FOCUS_LINK};
+    matches!(
+        link::forward(FOCUS_LINK, &AppLink::Focus),
+        link::Outcome::Delivered
+    )
 }
 
 fn handle_link(arg: &OsStr, exe: Option<&Path>) {
@@ -49,6 +62,7 @@ fn handle_link(arg: &OsStr, exe: Option<&Path>) {
     };
     log_diagnostic(match action {
         AppLink::Connect => "app link: connect",
+        AppLink::Focus => "app link: focus",
         AppLink::OAuthCallback(_) => "app link: oauth_callback",
     });
     match link::forward(url, &action) {

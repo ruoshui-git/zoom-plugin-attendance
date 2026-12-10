@@ -1683,6 +1683,10 @@ async fn api_link(State(a): State<App>, request: axum::extract::Request) -> Resp
             connect_link(a);
             crate::link::success("connect")
         }
+        Ok(AppLink::Focus) => {
+            focus_window();
+            crate::link::success("focus")
+        }
         Ok(AppLink::OAuthCallback(callback)) => {
             let accepted = {
                 let mut auth = a.link.auth.lock().unwrap();

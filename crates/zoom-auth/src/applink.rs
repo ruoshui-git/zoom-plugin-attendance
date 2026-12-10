@@ -5,10 +5,14 @@ use crate::Secret;
 pub const SCHEME: &str = "org.attendflow.desktop";
 pub const RECEIVER_PORT: u16 = 47812;
 pub const WEB_REDIRECT_URI: &str = "https://www.attendflow.org/desktop/oauth/callback/";
+/// Sent by the launcher on a plain start so a second start focuses the running app.
+pub const FOCUS_LINK: &str = "org.attendflow.desktop:/focus";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppLink {
     Connect,
+    /// Bring the running app's window to the front; never starts sign-in.
+    Focus,
     OAuthCallback(Callback),
 }
 
@@ -48,6 +52,7 @@ pub fn parse(input: &str) -> Result<AppLink, BadLink> {
     // a different path, or an escaped spelling of one of the two actions.
     match path {
         "/connect" => Ok(AppLink::Connect),
+        "/focus" => Ok(AppLink::Focus),
         "/oauth/callback" => {
             let params = CallbackParams::parse(query)?;
             Ok(AppLink::OAuthCallback(Callback {
@@ -134,6 +139,7 @@ mod tests {
             let link = fixture.url + &fixture.suffix.repeat(fixture.repeat);
             let expected = match fixture.result.as_str() {
                 "connect" => Ok(AppLink::Connect),
+                "focus" => Ok(AppLink::Focus),
                 "code" | "denied" => Ok(AppLink::OAuthCallback(Callback {
                     state: Secret::new(fixture.state.unwrap()),
                     outcome: match fixture.code {
