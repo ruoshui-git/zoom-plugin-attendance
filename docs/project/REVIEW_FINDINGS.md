@@ -34,3 +34,14 @@ Every finding is recorded with its severity, its disposition and the change that
 | ZR1-06 | Low | Loopback accepts before full request head | Accepted | ZR.4 |
 | ZR1-07 | Low | Rust and website fixtures are separate | Declined: cross-repo shared fixtures add coupling; root's live end-to-end test (deployed page → app) covers the pair | — |
 | ZR1-08 | Low | SETUP.md stale (loopback allow list, client secret) | Already fixed | `zr-docs@0685506` |
+
+## Review ZR5: plain second start focuses the running app (`t3/zr-focus@8935df9`)
+
+**Reviewer:** codex_ws3 / gpt-6.2-sol, task `568b3453`, 2026-12-10. Gates: 204 pass / 2 ignored, no clippy warnings on changed lines.
+
+| ID | Sev | Finding (short) | Disposition | Resolution |
+|---|---|---|---|---|
+| ZR5-01 | Important | A cold `/focus` link spawned `app --link /focus`, which the app rejects: no window | Accepted | `ad7c475`: only `/connect` goes to `app --link` |
+| ZR5-02 | Important | No tests at the entry points (launch argument, `/api/link` focus, developer receiver) | Accepted | `ad7c475`: three tests, allowed + denied |
+| ZR5-03 | Nit | A listener sending 4xx headers then stalling delays a plain start by up to 5 s | Declined: needs an unexpected listener on 47812; the existing timeout bounds it | — |
+| ZR5-04 | Nit | Pre-existing: two simultaneous first starts can race the legacy-folder rename and show "could not start" | Deferred: one-time migration, needs two launches within milliseconds on the first run after upgrade | — |
