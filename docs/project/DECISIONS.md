@@ -66,3 +66,15 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Evidence:** D-004 check 2026-12-10: `rLac…` + PKCE + HTTPS redirect → authorize OK, token exchange `400 invalid_client`; `_up3N…` + PKCE + HTTPS redirect → exchange OK with no secret, scope `plugin_sdk:read:connection_meta`, refresh token issued. Owner screenshots of both console tabs.
 - **Consequence:** Zoom's third review note is a misunderstanding (the reviewer compared against the confidential Client ID); the reply explains it. No client-ID code change.
 - **Approved by:** root, from console evidence.
+
+## D-014: Match the returned `state` by prefix (2026-12-10)
+- **Decision:** accept a returned `state` of 5 or more characters that is a prefix of the attempt's state (contract §8).
+- **Evidence:** D-004 runs 2–4: with the public client ID and the HTTPS redirect, Zoom returned only the first 5 characters (sent `abcdefghijklmnopqrstuvwxyz012345`, got `abcde`). With the confidential ID (run 1) and with loopback (app log, 2026-11-19..22) the full value came back.
+- **Why acceptable:** PKCE already prevents code injection / login CSRF (RFC 9700 §2.1.1); a forged code fails at the token exchange. 5 random base64url characters still tell a stale tab from the current attempt.
+- **Rejected:** dropping `state` (keeps the stale-tab check); exact matching (every sign-in would fail).
+- **Approved by:** root.
+
+## D-015: Sign-out can't revoke a public client's grant (2026-12-10)
+- **Decision:** keep the best-effort revoke, but word the UI, docs and test plan as "signs out on this computer"; full removal is Zoom Marketplace > Manage > Added Apps (contract §8).
+- **Evidence:** D-004 runs 3–4: `/oauth/revoke` with `token` + `client_id` → `400 invalid_client` ("Invalid client_id or client_secret").
+- **Approved by:** root (owner may object).

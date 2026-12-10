@@ -4,7 +4,7 @@
 
 Zoom denied the first submission with three notes: the Direct Landing URL doesn't let users
 integrate, loopback redirect/allow-list entries are not allowed (FQDN only), and the app
-authorizes with Development credentials. Contract: `CONTRACTS.md` v1.2.
+authorizes with Development credentials. Contract: `CONTRACTS.md` v1.3.
 
 | ID | Requirement | Repo |
 |---|---|---|
