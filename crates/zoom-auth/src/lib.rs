@@ -9,6 +9,7 @@
 //! 5. POST `https://zoom.us/oauth/token` with `code_verifier`
 //! 6. persist the token set encrypted (DPAPI)
 
+pub mod applink;
 pub mod loopback;
 pub mod pkce;
 mod secret;
