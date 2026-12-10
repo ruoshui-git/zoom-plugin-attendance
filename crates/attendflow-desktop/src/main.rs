@@ -69,12 +69,18 @@ fn handle_link(arg: &OsStr, exe: Option<&Path>) {
         Outcome::Delivered => {}
         Outcome::Show(message) => message_box(message.text()),
         Outcome::StartApp => {
-            if !exe.is_some_and(|exe| launch(exe, Some(url)).is_ok()) {
+            if !exe.is_some_and(|exe| launch(exe, start_link(url, &action)).is_ok()) {
                 log_diagnostic("app link: app startup failed");
                 message_box(Message::Unavailable.text());
             }
         }
     }
+}
+
+/// The link a cold start hands to `app --link`: only `/connect` (contract §7).
+/// A cold `/focus` starts the app plainly; a callback never starts it.
+fn start_link<'a>(url: &'a str, action: &zoom_auth::applink::AppLink) -> Option<&'a str> {
+    matches!(action, zoom_auth::applink::AppLink::Connect).then_some(url)
 }
 
 fn launch(exe: &Path, link: Option<&str>) -> Result<(), String> {
@@ -171,6 +177,25 @@ fn message_box(text: &str) {
 mod tests {
     use super::*;
     use std::fs;
+    use zoom_auth::applink::{self, FOCUS_LINK};
+
+    #[test]
+    fn cold_start_passes_only_connect_to_the_app() {
+        let connect = "org.attendflow.desktop:/connect";
+        assert_eq!(
+            start_link(connect, &applink::parse(connect).unwrap()),
+            Some(connect)
+        );
+        assert_eq!(
+            start_link(FOCUS_LINK, &applink::parse(FOCUS_LINK).unwrap()),
+            None
+        );
+        let callback = "org.attendflow.desktop:/oauth/callback?state=abcde&code=c";
+        assert_eq!(
+            start_link(callback, &applink::parse(callback).unwrap()),
+            None
+        );
+    }
 
     #[test]
     fn diagnostic_log_preserves_legacy_data_migration() {

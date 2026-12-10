@@ -393,6 +393,11 @@ mod tests {
                 json!({"error":"bad_link"}),
             ),
             (
+                applink::FOCUS_LINK.to_owned(),
+                StatusCode::BAD_REQUEST,
+                json!({"error":"bad_link"}),
+            ),
+            (
                 "org.attendflow.desktop:/oauth/callback?state=unmatched&code=fixture".to_owned(),
                 StatusCode::CONFLICT,
                 json!({"error":"state_mismatch"}),

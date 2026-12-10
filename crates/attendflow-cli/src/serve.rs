@@ -5240,6 +5240,30 @@ async fn full_backup_round_trip_keeps_meeting_state() {
     assert_eq!(api.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
     assert_eq!(store.get_state("m1").unwrap().1, saved);
 }
+#[tokio::test]
+async fn focus_link_only_focuses_and_never_starts_sign_in() {
+    let (app, _) = deletion_test_app("focus-link");
+    let api = link_routes().with_state(app.clone());
+    let post = |origin: &'static str| {
+        axum::http::Request::post("/api/link")
+            .header("host", "127.0.0.1:47812")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({"url": zoom_auth::applink::FOCUS_LINK}).to_string(),
+            ))
+            .unwrap()
+    };
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let res = api.clone().oneshot(post("http://127.0.0.1:47812")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body, json!({"ok":true,"action":"focus"}));
+    assert!(!app.link.auth.lock().unwrap().attempts.is_active());
+    let denied = api.oneshot(post("http://localhost:47812")).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+}
 #[cfg(test)]
 fn deletion_test_app(tag: &str) -> (App, PathBuf) {
     let root = std::env::temp_dir().join(format!("zc-delete-{tag}-{}", now()));
