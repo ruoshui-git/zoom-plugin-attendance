@@ -15,7 +15,7 @@ Every finding is recorded with its severity, its disposition and the change that
 | ZRC-05 | Medium | Loopback accepts a denial before checking state | Accepted | v1.1 §8 |
 | ZRC-06 | Medium | Custom scheme collisions | Accepted: reverse-domain scheme | D-009, v1.1 §1–2 |
 | ZRC-07 | Medium | Parsing and registry rules ambiguous | Accepted | v1.1 §2, §5 |
-| ZRC-08 | Medium | Callback data in logs, errors, Hosting logs | Accepted; root checks Firebase Hosting request logging before deploy | v1.1 §3, §8 |
+| ZRC-08 | Medium | Callback data in logs, errors, Hosting logs | Accepted; root checks Firebase Hosting request logging before deploy | v1.1 §3, §8. Checked 2026-12-10 via the Cloud Logging API (read-only): the project has no `firebasehosting.googleapis.com/webrequests` log (Hosting's Cloud Logging integration is off) and the www site has no rewrites (static, no Cloud Run), so callback query strings aren't stored in Google Cloud |
 | ZRC-09 | Medium | Site layout's language redirect; auto-open fallback; headers | Accepted | v1.1 §3 |
 | ZRC-10 | Medium | CLI registration, alternate ports, focus, messages | Accepted | v1.1 §6–7 |
 | ZRC-11 | Medium | Config precedence; dev secret; effective ID check | Accepted | v1.1 §1, §8, D-012; root preflight `config show` on the ZIP |
