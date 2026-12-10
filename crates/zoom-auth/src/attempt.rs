@@ -283,3 +283,199 @@ pub fn validate_web_redirect(uri: &str) -> Result<(), AuthError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::applink::WEB_REDIRECT_URI;
+
+    fn web() -> OAuthConfig {
+        OAuthConfig {
+            client_id: "test-client".into(),
+            redirect_uri: WEB_REDIRECT_URI.into(),
+        }
+    }
+
+    fn state(started: &Started) -> Secret {
+        let url = url::Url::parse(started.authorize_url.expose()).unwrap();
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+        Secret::new(state.into_owned())
+    }
+
+    fn code(state: Secret) -> Callback {
+        Callback {
+            state,
+            outcome: CallbackOutcome::Code(Secret::new("example-code")),
+        }
+    }
+
+    fn tokens() -> TokenSet {
+        TokenSet {
+            access_token: Secret::new("example-token"),
+            refresh_token: None,
+            expires_at: 0,
+            scope: String::new(),
+            client_id: web().client_id,
+        }
+    }
+
+    #[test]
+    fn waiting_attempt_reopens_then_consumes_only_matching_state_once() {
+        let mut attempts = Attempts::default();
+        assert!(matches!(
+            attempts.accept_web(code(Secret::new("none"))),
+            Err(Rejected::NoPendingSignIn)
+        ));
+        let started = attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let state = state(&started);
+        assert_eq!(attempts.waiting_url().unwrap(), started.authorize_url);
+        assert!(attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            attempts.accept_web(Callback {
+                state: Secret::new("wrong"),
+                outcome: CallbackOutcome::Denied
+            }),
+            Err(Rejected::StateMismatch)
+        ));
+        assert_eq!(attempts.waiting_url().unwrap(), started.authorize_url);
+        let Ok(Accepted::Exchange(exchange)) = attempts.accept_web(code(state.clone())) else {
+            panic!("matching callback should start an exchange");
+        };
+        assert_eq!(exchange.generation, started.generation);
+        assert_eq!(exchange.cfg.redirect_uri, WEB_REDIRECT_URI);
+        let url = url::Url::parse(started.authorize_url.expose()).unwrap();
+        let challenge = url
+            .query_pairs()
+            .find(|(key, _)| key == "code_challenge")
+            .unwrap()
+            .1;
+        assert_eq!(pkce::challenge_for(exchange.verifier.expose()), challenge);
+        assert!(attempts.waiting_url().is_none());
+        assert!(attempts.is_active());
+        assert!(!attempts.fail_waiting(started.generation));
+        assert!(attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            attempts.accept_web(code(state)),
+            Err(Rejected::NoPendingSignIn)
+        ));
+        let mut writes = 0;
+        let result = attempts.finish_exchange(exchange.generation, Ok(tokens()), |_| {
+            writes += 1;
+            Ok(())
+        });
+        assert!(matches!(result, Some(Ok(_))));
+        assert_eq!(writes, 1);
+        assert!(attempts
+            .finish_exchange(exchange.generation, Ok(tokens()), |_| panic!(
+                "duplicate write"
+            ))
+            .is_none());
+        assert!(!attempts.is_active());
+        assert!(attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn sign_out_and_replacement_both_prevent_a_late_token_write() {
+        let mut attempts = Attempts::default();
+        let old = attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            attempts.accept_web(code(state(&old))),
+            Ok(Accepted::Exchange(_))
+        ));
+        attempts.invalidate();
+        assert!(attempts
+            .finish_exchange(old.generation, Ok(tokens()), |_| panic!(
+                "signed-out attempt saved tokens"
+            ))
+            .is_none());
+        let new = attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            attempts.accept_web(code(state(&new))),
+            Ok(Accepted::Exchange(_))
+        ));
+        assert!(attempts
+            .finish_exchange(old.generation, Ok(tokens()), |_| panic!(
+                "replaced attempt saved tokens"
+            ))
+            .is_none());
+        let failed = attempts.finish_exchange(new.generation, Ok(tokens()), |_| {
+            Err(AuthError::Store("test write failure".into()))
+        });
+        assert!(matches!(failed, Some(Err(AuthError::Store(_)))));
+        assert!(!attempts.is_active());
+    }
+
+    #[test]
+    fn matching_denial_ends_waiting_and_expired_callback_is_rejected() {
+        let mut attempts = Attempts::default();
+        let expired = attempts
+            .begin(&web(), Mode::Web, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert!(attempts.waiting_url().is_none());
+        assert!(matches!(
+            attempts.accept_web(code(state(&expired))),
+            Err(Rejected::NoPendingSignIn)
+        ));
+        assert!(attempts.fail_waiting(expired.generation));
+        let current = attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        assert!(!attempts.fail_waiting(expired.generation));
+        let denied = Callback {
+            state: state(&current),
+            outcome: CallbackOutcome::Denied,
+        };
+        assert!(matches!(attempts.accept_web(denied), Ok(Accepted::Denied)));
+        assert!(!attempts.is_active());
+        assert!(matches!(
+            attempts.accept_web(code(state(&current))),
+            Err(Rejected::NoPendingSignIn)
+        ));
+    }
+
+    #[test]
+    fn loopback_attempt_declines_web_callbacks_and_accepts_its_own_delivery() {
+        let mut attempts = Attempts::default();
+        let cfg = OAuthConfig {
+            redirect_uri: "http://127.0.0.1:47811/callback".into(),
+            ..web()
+        };
+        let started = attempts
+            .begin(&cfg, Mode::Loopback, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        assert!(started.loopback.is_some());
+        assert!(matches!(
+            attempts.accept_web(code(state(&started))),
+            Err(Rejected::NoPendingSignIn)
+        ));
+        assert!(matches!(
+            attempts.accept_loopback(Generation(0), CallbackOutcome::Denied),
+            Err(Rejected::NoPendingSignIn)
+        ));
+        assert!(matches!(
+            attempts.accept_loopback(started.generation, CallbackOutcome::Denied),
+            Ok(Accepted::Denied)
+        ));
+    }
+}

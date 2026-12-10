@@ -137,14 +137,9 @@ impl LoopbackServer {
             respond(stream, "404 Not Found", "Not found.");
             return None;
         }
-        let outcome = valid_line
+        let outcome = (valid_line && matching_state(query, expected_state))
             .then(|| CallbackParams::parse(query).ok())
             .flatten()
-            .filter(|params| {
-                params
-                    .state()
-                    .is_some_and(|state| state.expose() == expected_state)
-            })
             .and_then(|params| params.outcome().ok())
             .filter(|_| Instant::now() < deadline);
         match &outcome {
@@ -153,6 +148,15 @@ impl LoopbackServer {
         }
         outcome
     }
+}
+
+fn matching_state(query: &str, expected_state: &str) -> bool {
+    let mut states =
+        url::form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| key == "state");
+    states
+        .next()
+        .is_some_and(|(_, state)| !state.is_empty() && state == expected_state)
+        && states.next().is_none()
 }
 
 fn read_request_line(stream: &mut TcpStream, deadline: Instant) -> Option<String> {

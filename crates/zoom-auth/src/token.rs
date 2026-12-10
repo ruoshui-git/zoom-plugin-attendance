@@ -31,7 +31,10 @@ impl TokenSet {
 }
 
 pub(crate) fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Deserialize)]
@@ -42,58 +45,31 @@ struct TokenResponse {
     scope: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct ErrorResponse {
-    error: Option<String>,
-    reason: Option<String>,
-    error_description: Option<String>,
-}
-
-/// Optional dev-only client secret. Read from the environment at runtime ONLY,
-/// never stored, never committed. Needed only if the Marketplace app is not
-/// configured as a public PKCE client.
-pub(crate) fn dev_client_secret() -> Option<Secret> {
-    std::env::var("ATTENDFLOW_CLIENT_SECRET").ok().filter(|s| !s.is_empty()).map(Secret::new)
-}
-
-/// POSTs a form to a Zoom OAuth endpoint as this client (public: `client_id` in the
-/// body; dev-only confidential: HTTP Basic). Returns the body of a 2xx response.
+/// POSTs a form to a Zoom OAuth endpoint with the public client ID in the body.
 fn post_oauth_form(url: &str, client_id: &str, form: &[(&str, &str)]) -> Result<String, AuthError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .into();
 
     let mut fields: Vec<(&str, &str)> = form.to_vec();
-    let secret = dev_client_secret();
-    let mut req = agent.post(url);
-    let basic;
-    if let Some(sec) = &secret {
-        use base64::Engine;
-        basic = format!(
-            "Basic {}",
-            base64::engine::general_purpose::STANDARD.encode(format!("{client_id}:{}", sec.expose()))
-        );
-        req = req.header("Authorization", &basic);
-    } else {
-        // Public PKCE client: identify by client_id in the body, no secret.
-        fields.push(("client_id", client_id));
-    }
-
-    let mut resp = req.send_form(fields).map_err(|e| AuthError::Http(e.to_string()))?;
+    fields.push(("client_id", client_id));
+    let mut resp = agent.post(url).send_form(fields).map_err(|e| match e {
+        ureq::Error::Timeout(_) => AuthError::Http("Zoom OAuth request timed out".into()),
+        _ => AuthError::Http("could not reach the Zoom OAuth endpoint".into()),
+    })?;
     let status = resp.status().as_u16();
-    let body = resp.body_mut().read_to_string().map_err(|e| AuthError::Http(e.to_string()))?;
     if !(200..300).contains(&status) {
-        // Error bodies never contain tokens; still, only surface known fields.
-        let detail = serde_json::from_str::<ErrorResponse>(&body)
-            .map(|e| {
-                [e.error, e.reason, e.error_description].into_iter().flatten().collect::<Vec<_>>().join(": ")
-            })
-            .unwrap_or_else(|_| "unparseable error body".into());
-        return Err(AuthError::TokenEndpoint { status, detail });
+        return Err(AuthError::TokenEndpoint {
+            status,
+            detail: "Zoom rejected the OAuth request".into(),
+        });
     }
-    Ok(body)
+    resp.body_mut()
+        .read_to_string()
+        .map_err(|_| AuthError::Http("could not read the Zoom OAuth response".into()))
 }
 
 /// Revokes a token (`POST /oauth/revoke`). Revoking either token ends the grant,
@@ -104,12 +80,12 @@ pub fn revoke(client_id: &str, token: &Secret) -> Result<(), AuthError> {
 
 pub(crate) fn post_token(client_id: &str, form: &[(&str, &str)]) -> Result<TokenSet, AuthError> {
     let body = post_oauth_form(ZOOM_TOKEN_URL, client_id, form)?;
-    let t: TokenResponse =
-        serde_json::from_str(&body).map_err(|e| AuthError::Http(format!("bad token JSON: {e}")))?;
+    let t: TokenResponse = serde_json::from_str(&body)
+        .map_err(|_| AuthError::Http("invalid Zoom token response".into()))?;
     Ok(TokenSet {
         access_token: Secret::new(t.access_token),
         refresh_token: t.refresh_token.map(Secret::new),
-        expires_at: now_secs() + t.expires_in.unwrap_or(3600),
+        expires_at: now_secs().saturating_add(t.expires_in.unwrap_or(3600)),
         scope: t.scope.unwrap_or_default(),
         client_id: client_id.to_string(),
     })
@@ -135,12 +111,76 @@ pub fn exchange_code(
 
 /// Refresh-token grant. Zoom rotates refresh tokens: persist the result.
 pub fn refresh(client_id: &str, refresh_token: &Secret) -> Result<TokenSet, AuthError> {
-    post_token(client_id, &[("grant_type", "refresh_token"), ("refresh_token", refresh_token.expose())])
+    post_token(
+        client_id,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.expose()),
+        ],
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn public_oauth_form_and_sanitized_failure() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/oauth/revoke", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            assert_eq!(request_line, "POST /oauth/revoke HTTP/1.1\r\n");
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (key, value) = line.trim_end().split_once(':').unwrap();
+                assert!(!key.eq_ignore_ascii_case("authorization"));
+                if key.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse().unwrap());
+                }
+            }
+            let mut body = vec![0; length.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            let form: Vec<_> = url::form_urlencoded::parse(&body).collect();
+            assert_eq!(
+                form,
+                [
+                    ("token".into(), "sample + private".into()),
+                    ("client_id".into(), "test-public".into())
+                ]
+            );
+            let error_body =
+                r#"{"error":"sample + private","error_description":"sensitive details"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error_body}",
+                error_body.len()
+            ).unwrap();
+        });
+        let error =
+            post_oauth_form(&url, "test-public", &[("token", "sample + private")]).unwrap_err();
+        assert!(matches!(
+            error,
+            AuthError::TokenEndpoint { status: 400, .. }
+        ));
+        assert!(!error.to_string().contains("sample + private"));
+        assert!(!error.to_string().contains("sensitive details"));
+        server.join().unwrap();
+    }
+
     #[test]
     fn scope_and_expiry() {
         let t = TokenSet {
