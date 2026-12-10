@@ -7,6 +7,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde_json.workspace = true
 
