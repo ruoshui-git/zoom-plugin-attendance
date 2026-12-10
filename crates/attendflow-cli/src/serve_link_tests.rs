@@ -348,11 +348,73 @@ fn connect_starts_a_web_sign_in_when_signed_out() {
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(app.link.status.lock().unwrap().state, ZoomState::SigningIn);
     let auth = app.link.auth.lock().unwrap();
-    assert_eq!(auth.attempts.waiting_url().unwrap().expose(), opened);
+    assert_eq!(
+        auth.attempts
+            .waiting_url(Instant::now())
+            .unwrap()
+            .1
+            .expose(),
+        opened
+    );
     let url = url::Url::parse(&opened).unwrap();
     assert!(url
         .query_pairs()
         .any(|(name, value)| name == "redirect_uri" && value == WEB_REDIRECT_URI));
+}
+
+#[test]
+fn browser_open_leaves_auth_unlocked_and_late_failure_preserves_callback() {
+    for reopen in [false, true] {
+        let app = app(RECEIVER_PORT);
+        if reopen {
+            begin(&app, Mode::Web);
+        }
+        let response = start_sign_in(
+            &app,
+            || Ok(config(Mode::Web)),
+            |_| false,
+            |url| {
+                let AppLink::OAuthCallback(callback) = zoom_auth::applink::parse(&format!(
+                    "org.attendflow.desktop:/oauth/callback?error=access_denied&state={}",
+                    state(url),
+                ))
+                .unwrap() else {
+                    panic!("expected callback")
+                };
+                let mut auth = app.link.auth.try_lock().expect("browser held auth lock");
+                handle_callback(&app, auth.attempts.accept_web(callback).unwrap());
+                Err(AuthError::Config("fixture browser failure".into()))
+            },
+        );
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(app.link.status.lock().unwrap().reason, "sign_in_denied");
+    }
+}
+
+#[test]
+fn sign_in_retries_after_deadline_without_waiting_for_timeout_worker() {
+    let app = app(RECEIVER_PORT);
+    let expired = app
+        .link
+        .auth
+        .lock()
+        .unwrap()
+        .attempts
+        .begin(&config(Mode::Web).oauth(), Mode::Web, Duration::ZERO)
+        .unwrap()
+        .unwrap();
+    let response = start_sign_in(
+        &app,
+        || Ok(config(Mode::Web)),
+        |_| false,
+        |url| {
+            assert_ne!(url, expired.authorize_url.expose());
+            Ok(())
+        },
+    );
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    fail_waiting(&app, expired.generation, &AuthError::SignInTimeout);
+    assert_eq!(app.link.status.lock().unwrap().state, ZoomState::SigningIn);
 }
 
 #[test]

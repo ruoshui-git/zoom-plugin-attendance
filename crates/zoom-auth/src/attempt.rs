@@ -43,6 +43,7 @@ struct Attempt {
     authorize_url: Secret,
     deadline: Instant,
     phase: Phase,
+    loopback_cancellation: Option<loopback::Cancellation>,
 }
 
 #[derive(Default)]
@@ -65,8 +66,13 @@ pub struct LoopbackReceiver {
 }
 
 impl LoopbackReceiver {
-    pub fn wait(self) -> Result<CallbackOutcome, AuthError> {
-        self.server.wait_until(self.state.expose(), self.deadline)
+    /// Respond to the browser only after the owner has consumed the callback.
+    pub fn wait<T>(
+        self,
+        accept: impl FnOnce(CallbackOutcome) -> Option<T>,
+    ) -> Result<Option<T>, AuthError> {
+        self.server
+            .wait_until(self.state.expose(), self.deadline, accept)
     }
 }
 
@@ -106,10 +112,22 @@ impl Attempts {
             .is_some_and(|attempt| matches!(attempt.phase, Phase::Waiting | Phase::Exchanging))
     }
 
-    pub fn waiting_url(&self) -> Option<Secret> {
+    pub fn waiting_url(&self, now: Instant) -> Option<(Generation, Secret)> {
         let attempt = self.current.as_ref()?;
-        (attempt.phase == Phase::Waiting && Instant::now() < attempt.deadline)
-            .then(|| attempt.authorize_url.clone())
+        (attempt.phase == Phase::Waiting && now < attempt.deadline)
+            .then(|| (attempt.generation, attempt.authorize_url.clone()))
+    }
+
+    pub fn expire_waiting(&mut self, now: Instant) -> bool {
+        let Some(attempt) = self
+            .current
+            .as_mut()
+            .filter(|attempt| attempt.phase == Phase::Waiting && now >= attempt.deadline)
+        else {
+            return false;
+        };
+        attempt.fail();
+        true
     }
 
     /// A running attempt always retains its original verifier and redirect.
@@ -119,6 +137,7 @@ impl Attempts {
         mode: Mode,
         timeout: Duration,
     ) -> Result<Option<Started>, AuthError> {
+        self.expire_waiting(Instant::now());
         if self.is_active() {
             return Ok(None);
         }
@@ -162,6 +181,7 @@ impl Attempts {
             authorize_url: url.clone(),
             deadline,
             phase: Phase::Waiting,
+            loopback_cancellation: server.as_ref().map(loopback::LoopbackServer::cancellation),
         });
         Ok(Some(Started {
             generation,
@@ -214,7 +234,7 @@ impl Attempts {
         else {
             return false;
         };
-        attempt.phase = Phase::Failed;
+        attempt.fail();
         true
     }
 
@@ -247,6 +267,11 @@ impl Attempts {
 }
 
 impl Attempt {
+    fn fail(&mut self) {
+        self.phase = Phase::Failed;
+        self.loopback_cancellation = None;
+    }
+
     fn accept(&mut self, outcome: CallbackOutcome) -> Accepted {
         match outcome {
             CallbackOutcome::Code(code) => {
@@ -259,7 +284,7 @@ impl Attempt {
                 })
             }
             CallbackOutcome::Denied => {
-                self.phase = Phase::Failed;
+                self.fail();
                 Accepted::Denied
             }
         }
@@ -331,7 +356,10 @@ mod tests {
             .unwrap()
             .unwrap();
         let state = state(&started);
-        assert_eq!(attempts.waiting_url().unwrap(), started.authorize_url);
+        assert_eq!(
+            attempts.waiting_url(Instant::now()).unwrap(),
+            (started.generation, started.authorize_url.clone())
+        );
         assert!(attempts
             .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
             .unwrap()
@@ -343,7 +371,10 @@ mod tests {
             }),
             Err(Rejected::StateMismatch)
         ));
-        assert_eq!(attempts.waiting_url().unwrap(), started.authorize_url);
+        assert_eq!(
+            attempts.waiting_url(Instant::now()).unwrap(),
+            (started.generation, started.authorize_url.clone())
+        );
         let Ok(Accepted::Exchange(exchange)) = attempts.accept_web(code(state.clone())) else {
             panic!("matching callback should start an exchange");
         };
@@ -356,7 +387,7 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!(pkce::challenge_for(exchange.verifier.expose()), challenge);
-        assert!(attempts.waiting_url().is_none());
+        assert!(attempts.waiting_url(Instant::now()).is_none());
         assert!(attempts.is_active());
         assert!(!attempts.fail_waiting(started.generation));
         assert!(attempts
@@ -406,7 +437,7 @@ mod tests {
                 attempts.accept_web(code(Secret::new(invalid))),
                 Err(Rejected::StateMismatch)
             ));
-            assert!(attempts.waiting_url().is_some());
+            assert!(attempts.waiting_url(Instant::now()).is_some());
         }
         assert!(matches!(
             attempts.accept_web(code(Secret::new(prefix))),
@@ -458,12 +489,11 @@ mod tests {
             .begin(&web(), Mode::Web, Duration::ZERO)
             .unwrap()
             .unwrap();
-        assert!(attempts.waiting_url().is_none());
+        assert!(attempts.waiting_url(Instant::now()).is_none());
         assert!(matches!(
             attempts.accept_web(code(state(&expired))),
             Err(Rejected::NoPendingSignIn)
         ));
-        assert!(attempts.fail_waiting(expired.generation));
         let current = attempts
             .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
             .unwrap()
@@ -505,6 +535,45 @@ mod tests {
             attempts.accept_loopback(started.generation, CallbackOutcome::Denied),
             Ok(Accepted::Denied)
         ));
+    }
+
+    #[test]
+    fn invalidated_loopback_attempt_cannot_complete_a_queued_callback() {
+        use std::io::Write;
+        use std::net::TcpStream;
+
+        let mut attempts = Attempts::default();
+        let cfg = OAuthConfig {
+            redirect_uri: "http://127.0.0.1:0/callback".into(),
+            ..web()
+        };
+        let started = attempts
+            .begin(&cfg, Mode::Loopback, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let url = url::Url::parse(started.authorize_url.expose()).unwrap();
+        let redirect = url
+            .query_pairs()
+            .find(|(key, _)| key == "redirect_uri")
+            .unwrap()
+            .1;
+        let redirect = url::Url::parse(&redirect).unwrap();
+        let mut browser = TcpStream::connect(("127.0.0.1", redirect.port().unwrap())).unwrap();
+        write!(
+            browser,
+            "GET /callback?code=fixture&state={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            state(&started).expose()
+        )
+        .unwrap();
+
+        attempts.invalidate();
+        assert!(started
+            .loopback
+            .unwrap()
+            .wait::<()>(|_| panic!("invalidated callback was delivered"))
+            .unwrap()
+            .is_none());
+        assert!(TcpStream::connect(("127.0.0.1", redirect.port().unwrap())).is_err());
     }
 
     #[test]

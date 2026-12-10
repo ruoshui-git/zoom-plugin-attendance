@@ -2,10 +2,14 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::applink::{CallbackOutcome, CallbackParams};
 use crate::{pkce, AuthError};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectTarget {
@@ -53,6 +57,16 @@ pub(crate) struct LoopbackServer {
     listener: TcpListener,
     address: SocketAddr,
     path: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Owned by the attempt while its listener can receive a callback.
+pub(crate) struct Cancellation(Arc<AtomicBool>);
+
+impl Drop for Cancellation {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl LoopbackServer {
@@ -70,6 +84,7 @@ impl LoopbackServer {
             listener,
             address,
             path: target.path,
+            cancelled: Arc::default(),
         })
     }
 
@@ -77,31 +92,44 @@ impl LoopbackServer {
         self.address.port()
     }
 
-    pub(crate) fn wait_until(
-        &self,
+    pub(crate) fn cancellation(&self) -> Cancellation {
+        Cancellation(self.cancelled.clone())
+    }
+
+    pub(crate) fn wait_until<T>(
+        self,
         expected_state: &str,
         deadline: Instant,
-    ) -> Result<CallbackOutcome, AuthError> {
-        while Instant::now() < deadline {
+        accept: impl FnOnce(CallbackOutcome) -> Option<T>,
+    ) -> Result<Option<T>, AuthError> {
+        while Instant::now() < deadline && !self.cancelled.load(Ordering::Acquire) {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
                     let request_deadline = deadline.min(Instant::now() + Duration::from_secs(5));
                     if let Some(outcome) =
                         self.handle(&mut stream, expected_state, request_deadline)
                     {
-                        return Ok(outcome);
+                        let has_code = matches!(outcome, CallbackOutcome::Code(_));
+                        let accepted = accept(outcome);
+                        if has_code && accepted.is_some() {
+                            respond(&mut stream, "200 OK", "Return to AttendFlow Desktop to finish Zoom sign-in. / 请返回出勤助手桌面版完成 Zoom 登录。");
+                        } else {
+                            respond_failure(&mut stream);
+                        }
+                        return Ok(accepted);
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(
-                        Duration::from_millis(20)
-                            .min(deadline.saturating_duration_since(Instant::now())),
-                    );
+                    sleep_until_poll(deadline);
                 }
                 Err(e) => return Err(AuthError::Loopback(e.to_string())),
             }
         }
-        Err(AuthError::SignInTimeout)
+        if self.cancelled.load(Ordering::Acquire) {
+            Ok(None)
+        } else {
+            Err(AuthError::SignInTimeout)
+        }
     }
 
     fn handle(
@@ -110,9 +138,10 @@ impl LoopbackServer {
         expected_state: &str,
         deadline: Instant,
     ) -> Option<CallbackOutcome> {
-        let _ = stream.set_nonblocking(false);
+        stream.set_nonblocking(true).ok()?;
+        let line = read_request_head(stream, deadline, &self.cancelled).unwrap_or_default();
+        stream.set_nonblocking(false).ok()?;
         let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-        let line = read_request_line(stream, deadline).unwrap_or_default();
         let mut parts = line.split(' ');
         let method = parts.next();
         let target = parts.next().unwrap_or_default();
@@ -131,9 +160,8 @@ impl LoopbackServer {
             .flatten()
             .and_then(|params| params.outcome().ok())
             .filter(|_| Instant::now() < deadline);
-        match &outcome {
-            Some(CallbackOutcome::Code(_)) => respond(stream, "200 OK", "Return to AttendFlow Desktop to finish Zoom sign-in. / 请返回出勤助手桌面版完成 Zoom 登录。"),
-            _ => respond(stream, "400 Bad Request", "Zoom sign-in failed. Return to AttendFlow Desktop for details. / Zoom 登录失败，请返回出勤助手桌面版查看详情。"),
+        if outcome.is_none() {
+            respond_failure(stream);
         }
         outcome
     }
@@ -148,24 +176,64 @@ fn matching_state(query: &str, expected_state: &str) -> bool {
         && states.next().is_none()
 }
 
-fn read_request_line(stream: &mut TcpStream, deadline: Instant) -> Option<String> {
+fn read_request_head(
+    stream: &mut TcpStream,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Option<String> {
     let mut buf = [0; 8192];
     let mut length = 0;
-    while length < buf.len() {
-        let timeout = deadline.checked_duration_since(Instant::now())?;
-        stream.set_read_timeout(Some(timeout)).ok()?;
-        let read = stream.read(&mut buf[length..]).ok()?;
-        if read == 0 {
-            return None;
-        }
+    while length < buf.len() && Instant::now() < deadline && !cancelled.load(Ordering::Acquire) {
+        let read = match stream.read(&mut buf[length..]) {
+            Ok(0) => return None,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                sleep_until_poll(deadline);
+                continue;
+            }
+            Err(_) => return None,
+        };
         let end = length + read;
-        if let Some(newline) = buf[length..end].iter().position(|b| *b == b'\n') {
-            let line = std::str::from_utf8(&buf[..length + newline]).ok()?;
-            return Some(line.strip_suffix('\r')?.to_owned());
+        let scan_from = length.saturating_sub(3);
+        if let Some(terminator) = buf[scan_from..end]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+        {
+            let head = &buf[..scan_from + terminator + 2];
+            let mut lines = head.split_inclusive(|&byte| byte == b'\n');
+            let line = lines.next()?.strip_suffix(b"\r\n")?;
+            if !lines.all(valid_header) {
+                return None;
+            }
+            return Some(std::str::from_utf8(line).ok()?.to_owned());
         }
         length = end;
     }
     None
+}
+
+fn valid_header(line: &[u8]) -> bool {
+    let Some(line) = line.strip_suffix(b"\r\n") else {
+        return false;
+    };
+    let Some(colon) = line.iter().position(|&byte| byte == b':') else {
+        return false;
+    };
+    colon > 0
+        && line[..colon]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte))
+        && line[colon + 1..]
+            .iter()
+            .all(|&byte| byte == b'\t' || !byte.is_ascii_control())
+}
+
+fn sleep_until_poll(deadline: Instant) {
+    std::thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
+}
+
+fn respond_failure(stream: &mut TcpStream) {
+    respond(stream, "400 Bad Request", "Zoom sign-in failed. Return to AttendFlow Desktop for details. / Zoom 登录失败，请返回出勤助手桌面版查看详情。");
 }
 
 fn respond(stream: &mut TcpStream, status: &str, msg: &str) {
@@ -220,14 +288,66 @@ mod tests {
     }
 
     fn request(port: u16, path: &str) -> String {
+        raw_request(port, &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"))
+    }
+
+    fn raw_request(port: u16, head: &str) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    #[test]
+    fn truncated_request_head_does_not_consume_callback() {
+        let server = listener();
+        let port = server.port();
+        let browser = std::thread::spawn(move || {
+            let truncated = "GET /callback?code=truncated&state=correct HTTP/1.1\r\n";
+            assert!(raw_request(port, truncated).starts_with("HTTP/1.1 400"));
+            let invalid = format!("{truncated}Invalid Header: x\r\n\r\n");
+            assert!(raw_request(port, &invalid).starts_with("HTTP/1.1 400"));
+            assert!(
+                request(port, "/callback?code=complete&state=correct").starts_with("HTTP/1.1 200")
+            );
+        });
+        let CallbackOutcome::Code(code) = server
+            .wait_until("correct", Instant::now() + Duration::from_secs(5), Some)
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected an authorization code");
+        };
+        assert_eq!(code.expose(), "complete");
+        browser.join().unwrap();
+    }
+
+    #[test]
+    fn rejected_callback_gets_error_page_after_owner_decides() {
+        let server = listener();
+        let port = server.port();
+        let browser = std::thread::spawn(move || {
+            assert!(
+                request(port, "/callback?code=fixture&state=correct").starts_with("HTTP/1.1 400")
+            );
+        });
+        let accepted = server
+            .wait_until(
+                "correct",
+                Instant::now() + Duration::from_secs(5),
+                |outcome| {
+                    assert!(matches!(outcome, CallbackOutcome::Code(_)));
+                    None::<()>
+                },
+            )
+            .unwrap();
+        assert!(accepted.is_none());
+        browser.join().unwrap();
     }
 
     fn listener() -> LoopbackServer {
@@ -260,7 +380,8 @@ mod tests {
             );
         });
         let CallbackOutcome::Code(code) = server
-            .wait_until("correct", Instant::now() + Duration::from_secs(5))
+            .wait_until("correct", Instant::now() + Duration::from_secs(5), Some)
+            .unwrap()
             .unwrap()
         else {
             panic!("expected an authorization code");
@@ -280,7 +401,8 @@ mod tests {
         });
         assert_eq!(
             server
-                .wait_until("correct", Instant::now() + Duration::from_secs(5))
+                .wait_until("correct", Instant::now() + Duration::from_secs(5), Some)
+                .unwrap()
                 .unwrap(),
             CallbackOutcome::Denied,
         );
@@ -290,7 +412,7 @@ mod tests {
     #[test]
     fn redirect_deadline() {
         assert!(matches!(
-            listener().wait_until("state", Instant::now()),
+            listener().wait_until("state", Instant::now(), Some),
             Err(AuthError::SignInTimeout)
         ));
     }

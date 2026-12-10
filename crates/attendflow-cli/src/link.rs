@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::oneshot;
 use zoom_auth::applink::{self, AppLink, RECEIVER_PORT};
-use zoom_auth::attempt::{Accepted, Attempts, Generation, Mode, Rejected};
+use zoom_auth::attempt::{Accepted, Attempts, Exchange, Mode, Rejected, Started};
 use zoom_auth::{AuthError, TokenSet, TokenStore};
 
 use crate::{config::Config, open_browser};
@@ -156,14 +156,15 @@ fn login_router(receiver: Arc<Mutex<LoginReceiver>>) -> Router {
         .with_state(receiver)
 }
 
-async fn wait_for_web_callback(
+async fn run_web_login(
     listener: TcpListener,
     receiver: Arc<Mutex<LoginReceiver>>,
     completed: oneshot::Receiver<Accepted>,
-    generation: Generation,
-    deadline: std::time::Instant,
+    started: &Started,
     open: impl FnOnce() -> Result<(), AuthError>,
-) -> Result<Accepted> {
+    exchange: impl FnOnce(Exchange) -> Result<TokenSet, AuthError>,
+    save: impl FnOnce(&TokenSet) -> Result<(), AuthError>,
+) -> Result<TokenSet> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let app = login_router(receiver.clone());
     let (shutdown, stop) = oneshot::channel();
@@ -174,22 +175,48 @@ async fn wait_for_web_callback(
             })
             .await
     });
-    let result = match open() {
-        Ok(()) => match tokio::time::timeout_at(deadline.into(), completed).await {
+    let accepted = match open() {
+        Ok(()) => match tokio::time::timeout_at(started.deadline.into(), completed).await {
             Ok(Ok(accepted)) => Ok(accepted),
             _ => Err(AuthError::SignInTimeout),
         },
         Err(error) => Err(error),
     };
-    if result.is_err() {
-        receiver.lock().unwrap().attempts.fail_waiting(generation);
-    }
+    // Keep ownership of the listening port until token persistence completes.
+    // The server can still reject repeat callbacks while the exchange runs.
+    let result = match accepted {
+        Ok(Accepted::Exchange(job)) => {
+            let generation = job.generation;
+            // This receiver cannot invalidate the exchange. Leave its mutex
+            // free during persistence so duplicate requests can return 409.
+            let result = exchange(job).and_then(|tokens| {
+                save(&tokens)?;
+                Ok(tokens)
+            });
+            receiver
+                .lock()
+                .unwrap()
+                .attempts
+                .finish_exchange(generation, result, |_| Ok(()))
+                .expect("the one-shot receiver owns the exchange")
+        }
+        Ok(Accepted::Denied) => Err(AuthError::Denied),
+        Err(error) => {
+            receiver
+                .lock()
+                .unwrap()
+                .attempts
+                .fail_waiting(started.generation);
+            Err(error)
+        }
+    };
     let _ = shutdown.send(());
     if tokio::time::timeout(Duration::from_secs(1), &mut server)
         .await
         .is_err()
     {
         server.abort();
+        let _ = server.await;
     }
     Ok(result?)
 }
@@ -214,13 +241,18 @@ pub fn login(config: &Config, store: &TokenStore, timeout: Duration) -> Result<T
         println!("Opening the browser for Zoom sign-in. Use the same account as Zoom Workplace.");
         open_browser(started.authorize_url.expose())
     };
-    let (mut attempts, accepted) = if let Some(loopback) = started.loopback {
+    if let Some(loopback) = started.loopback {
         open()?;
-        let callback = loopback.wait()?;
-        let accepted = attempts
-            .accept_loopback(started.generation, callback)
-            .map_err(|_| AuthError::SignInTimeout)?;
-        (attempts, accepted)
+        let accepted = loopback
+            .wait(|outcome| attempts.accept_loopback(started.generation, outcome).ok())?
+            .ok_or(AuthError::SignInTimeout)?;
+        let Accepted::Exchange(job) = accepted else {
+            return Err(AuthError::Denied.into());
+        };
+        let generation = job.generation;
+        Ok(attempts
+            .finish_exchange(generation, exchange_code(job), |tokens| store.save(tokens))
+            .expect("the one-shot receiver owns the exchange")?)
     } else {
         let listener = listener.expect("web login has a listener");
         let (done, completed) = oneshot::channel();
@@ -228,37 +260,30 @@ pub fn login(config: &Config, store: &TokenStore, timeout: Duration) -> Result<T
             attempts,
             done: Some(done),
         }));
-        let accepted = tokio::runtime::Runtime::new()?.block_on(wait_for_web_callback(
+        tokio::runtime::Runtime::new()?.block_on(run_web_login(
             listener,
-            receiver.clone(),
+            receiver,
             completed,
-            started.generation,
-            started.deadline,
+            &started,
             open,
-        ))?;
-        let attempts = std::mem::take(&mut receiver.lock().unwrap().attempts);
-        (attempts, accepted)
-    };
-    match accepted {
-        Accepted::Exchange(exchange) => {
-            let generation = exchange.generation;
-            let result = exchange
-                .run()
-                .map_err(|_| AuthError::Http("Zoom token exchange failed".into()));
-            Ok(attempts
-                .finish_exchange(generation, result, |tokens| store.save(tokens))
-                .expect("the one-shot receiver owns the exchange")?)
-        }
-        Accepted::Denied => Err(AuthError::Denied.into()),
+            exchange_code,
+            |tokens| store.save(tokens),
+        ))
     }
+}
+
+fn exchange_code(job: Exchange) -> Result<TokenSet, AuthError> {
+    job.run()
+        .map_err(|_| AuthError::Http("Zoom token exchange failed".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::Body;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
     use tower::ServiceExt;
-    use zoom_auth::attempt::Started;
 
     fn receiver(
         timeout: Duration,
@@ -298,6 +323,61 @@ mod tests {
         let second = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
         second.set_reuse_address(true).unwrap();
         assert!(second.bind(&address.into()).is_err());
+    }
+
+    fn post_callback(address: SocketAddr, state: &str) -> String {
+        let payload = json!({"url":format!("org.attendflow.desktop:/oauth/callback?state={state}&code=fixture")}).to_string();
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(stream, "POST /api/link HTTP/1.1\r\nHost: 127.0.0.1:{RECEIVER_PORT}\r\nOrigin: http://127.0.0.1:{RECEIVER_PORT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn developer_login_keeps_receiver_through_exchange_and_save() {
+        let (receiver, completed, started) = receiver(Duration::from_secs(5));
+        let url = url::Url::parse(started.authorize_url.expose()).unwrap();
+        let state = url.query_pairs().find(|(key, _)| key == "state").unwrap().1;
+        let listener = bind_exclusive(0).unwrap();
+        let address = listener.local_addr().unwrap();
+        let saved = run_web_login(
+            listener,
+            receiver,
+            completed,
+            &started,
+            || {
+                assert!(post_callback(address, &state).starts_with("HTTP/1.1 200"));
+                Ok(())
+            },
+            |job| {
+                assert_eq!(job.generation, started.generation);
+                let duplicate = post_callback(address, &state);
+                assert!(duplicate.starts_with("HTTP/1.1 409"));
+                assert!(duplicate.contains("no_pending_sign_in"));
+                Ok(TokenSet {
+                    client_id: "test-client".into(),
+                    access_token: zoom_auth::Secret::new("fixture-token"),
+                    refresh_token: None,
+                    expires_at: 0,
+                    scope: String::new(),
+                })
+            },
+            |tokens| {
+                assert_eq!(tokens.access_token.expose(), "fixture-token");
+                let duplicate = post_callback(address, &state);
+                assert!(duplicate.starts_with("HTTP/1.1 409"));
+                assert!(duplicate.contains("no_pending_sign_in"));
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.access_token.expose(), "fixture-token");
+        assert!(TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_err());
     }
 
     #[tokio::test]
@@ -352,13 +432,14 @@ mod tests {
     async fn developer_login_stops_waiting_at_its_deadline() {
         let (receiver, completed, started) = receiver(Duration::from_millis(15));
         let listener = bind_exclusive(0).unwrap();
-        let result = wait_for_web_callback(
+        let result = run_web_login(
             listener,
             receiver.clone(),
             completed,
-            started.generation,
-            started.deadline,
+            &started,
             || Ok(()),
+            |_| panic!("expired callback exchanged"),
+            |_| panic!("expired callback saved"),
         )
         .await;
         assert!(

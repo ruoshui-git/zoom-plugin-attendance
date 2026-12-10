@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
     sync::{mpsc, Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(test)]
@@ -36,7 +36,7 @@ use crate::window_state::{self, Mode, Rect, WindowState};
 use anyhow::Context;
 use std::sync::OnceLock;
 use zoom_auth::applink::{AppLink, RECEIVER_PORT};
-use zoom_auth::attempt::{Accepted, Generation, RECEIVE_TIMEOUT};
+use zoom_auth::attempt::{Accepted, Generation, Started, RECEIVE_TIMEOUT};
 use zoom_auth::{AuthError, TokenSet, TokenStore};
 
 #[derive(Clone, Debug)]
@@ -1736,11 +1736,13 @@ fn start_sign_in(
     if auth.signing_out {
         return (StatusCode::CONFLICT, Json(json!({"error":"signing_out"}))).into_response();
     }
-    if let Some(url) = auth.attempts.waiting_url() {
-        if let Err(error) = open(url.expose()) {
-            log::warn!("{error}");
-        }
-        return (StatusCode::ACCEPTED, Json(json!({"started":true,"reopened":true}))).into_response();
+    let now = Instant::now();
+    if auth.attempts.expire_waiting(now) {
+        sign_in_failed(a, &AuthError::SignInTimeout);
+    }
+    if let Some((generation, url)) = auth.attempts.waiting_url(now) {
+        drop(auth);
+        return launch_sign_in_browser(a, generation, url.expose(), true, open);
     }
     if auth.attempts.is_active() {
         return (StatusCode::ACCEPTED, Json(json!({"started":false}))).into_response();
@@ -1769,40 +1771,59 @@ fn start_sign_in(
     auth.revision += 1;
     a.link.sign_out.store(true, Ordering::SeqCst);
     set_zoom(a, ZoomStatus::new(ZoomState::SigningIn, ""));
-    if let Err(error) = open(started.authorize_url.expose()) {
-        auth.attempts.fail_waiting(started.generation);
-        sign_in_failed(a, &error);
-        return (StatusCode::CONFLICT, Json(json!({"error":"sign_in_failed"}))).into_response();
-    }
-    let a = a.clone();
+    drop(auth);
+
+    let Started { generation, authorize_url, deadline, loopback } = started;
+    let worker_app = a.clone();
     std::thread::spawn(move || {
-        if let Some(loopback) = started.loopback {
-            match loopback.wait() {
-                Ok(outcome) => {
-                    let mut auth = a.link.auth.lock().unwrap();
-                    if let Ok(accepted) = auth.attempts.accept_loopback(started.generation, outcome) {
-                        handle_callback(&a, accepted);
-                        focus_window();
-                        return;
-                    }
-                }
-                Err(error) => {
-                    fail_waiting(&a, started.generation, &error);
+        let error = if let Some(loopback) = loopback {
+            match loopback.wait(|outcome| {
+                let mut auth = worker_app.link.auth.lock().unwrap();
+                let accepted = auth.attempts.accept_loopback(generation, outcome).ok()?;
+                handle_callback(&worker_app, accepted);
+                Some(())
+            }) {
+                Ok(Some(())) => {
+                    focus_window();
                     return;
                 }
+                Ok(None) => AuthError::SignInTimeout,
+                Err(error) => error,
             }
         } else {
-            std::thread::sleep(started.deadline.saturating_duration_since(std::time::Instant::now()));
-        }
-        fail_waiting(&a, started.generation, &AuthError::SignInTimeout);
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            AuthError::SignInTimeout
+        };
+        fail_waiting(&worker_app, generation, &error);
     });
-    (StatusCode::ACCEPTED, Json(json!({"started":true}))).into_response()
+    launch_sign_in_browser(a, generation, authorize_url.expose(), false, open)
 }
 
-fn fail_waiting(a: &App, generation: Generation, error: &AuthError) {
+fn launch_sign_in_browser(
+    a: &App,
+    generation: Generation,
+    url: &str,
+    reopened: bool,
+    open: impl FnOnce(&str) -> Result<(), AuthError>,
+) -> Response {
+    if open(url).is_err_and(|error| fail_waiting(a, generation, &error)) {
+        return (StatusCode::CONFLICT, Json(json!({"error":"sign_in_failed"}))).into_response();
+    }
+    let body = if reopened {
+        json!({"started":true,"reopened":true})
+    } else {
+        json!({"started":true})
+    };
+    (StatusCode::ACCEPTED, Json(body)).into_response()
+}
+
+fn fail_waiting(a: &App, generation: Generation, error: &AuthError) -> bool {
     let mut auth = a.link.auth.lock().unwrap();
     if auth.attempts.fail_waiting(generation) {
         sign_in_failed(a, error);
+        true
+    } else {
+        false
     }
 }
 
