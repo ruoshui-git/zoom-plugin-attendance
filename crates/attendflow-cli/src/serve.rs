@@ -942,6 +942,16 @@ pub fn app() -> anyhow::Result<()> {
     );
     let _webview = wry::WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&url)
+        .with_new_window_req_handler(|url, _| {
+            if url == "https://marketplace.zoom.us/user/installed" {
+                if let Err(error) = open_browser(&url) {
+                    log::info!("could not open Zoom Added Apps: {error}");
+                }
+                wry::NewWindowResponse::Deny
+            } else {
+                wry::NewWindowResponse::Allow
+            }
+        })
         .with_document_title_changed_handler(move |title| {
             let _ = title_proxy.send_event(AppEvent::Title(title));
         })

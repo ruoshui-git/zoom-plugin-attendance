@@ -128,11 +128,46 @@ fn main() {
             std::process::exit(1);
         }
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .build();
+    log::set_max_level(logger.filter());
+    log::set_boxed_logger(Box::new(AppLogger(logger))).expect("initialize app logger");
     if let Err(e) = run(Cli::parse()) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
+}
+
+struct AppLogger(env_logger::Logger);
+
+impl log::Log for AppLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        // ureq wire diagnostics can include raw OAuth form and response bodies.
+        let transport = metadata.target().split("::").next();
+        !matches!(transport, Some("ureq" | "ureq_proto")) && self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn logger_keeps_oauth_transport_out_of_trace_output() {
+    use log::{Level, LevelFilter, Log, Metadata};
+
+    let logger = AppLogger(env_logger::Builder::new().filter_level(LevelFilter::Trace).build());
+    for target in ["ureq::run", "ureq_proto::util"] {
+        assert!(!logger.enabled(&Metadata::builder().level(Level::Trace).target(target).build()));
+    }
+    assert!(logger.enabled(&Metadata::builder().level(Level::Info).target("zoom_auth::attempt").build()));
 }
 
 fn run(cli: Cli) -> Result<()> {
