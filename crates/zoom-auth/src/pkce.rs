@@ -27,13 +27,21 @@ impl Pkce {
     pub fn generate() -> Self {
         let verifier = random_b64url(32);
         let challenge = challenge_for(&verifier);
-        Pkce { verifier: Secret::new(verifier), challenge }
+        Pkce {
+            verifier: Secret::new(verifier),
+            challenge,
+        }
     }
 }
 
 /// Opaque anti-CSRF `state` value.
 pub fn random_state() -> String {
     random_b64url(24)
+}
+
+/// Zoom can return a truncated state. PKCE still binds the code to the attempt.
+pub(crate) fn state_matches(expected: &str, returned: &str) -> bool {
+    returned.len() >= 5 && expected.starts_with(returned)
 }
 
 #[cfg(test)]
@@ -53,7 +61,9 @@ mod tests {
         let p = Pkce::generate();
         let v = p.verifier.expose();
         assert_eq!(v.len(), 43);
-        assert!(v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert!(v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
         assert_eq!(p.challenge, challenge_for(v));
         assert_ne!(Pkce::generate().verifier.expose(), v);
     }

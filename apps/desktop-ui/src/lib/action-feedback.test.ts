@@ -5,8 +5,9 @@ import { get } from "svelte/store";
 import ConfigWorkspace from "./ConfigWorkspace.svelte";
 import RecordsPage from "../pages/RecordsPage.svelte";
 import RecordDetail from "../pages/records/RecordDetail.svelte";
+import Toast from "./common/Toast.svelte";
 import * as stores from "./stores";
-import { loadConfig, saveSettings, switchMode } from "./api";
+import { loadConfig, saveSettings, switchMode, zoomSignOut } from "./api";
 import { toast } from "./toast";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -14,6 +15,30 @@ const toastTexts = () => get(toast).map((item: any) => `${item.type}:${item.mess
 
 describe("action feedback (busy states and toasts)", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); toast.clear(); });
+
+  it.each([false, true])("reports Zoom access removal only when revoked is %s", async (revoked) => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ revoked }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const confirm = vi.fn((event: Event) => {
+      const { message, resolve } = (event as CustomEvent).detail;
+      expect(message).toMatch(/on this computer.*attendance records/i);
+      resolve(true);
+    });
+    window.addEventListener("attendflow:confirm", confirm, { once: true });
+    expect(await zoomSignOut()).toBe(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith("/api/zoom/sign-out", { method: "POST" });
+    render(Toast, { toasts: get(toast), onDismiss: toast.dismiss });
+    const link = screen.queryByRole("link", { name: "Open Zoom Added Apps" });
+    if (revoked) {
+      expect(screen.getByText("Signed out and access removed")).toBeTruthy();
+      expect(link).toBeNull();
+    } else {
+      expect(screen.getByText(/Signed out on this computer/)).toBeTruthy();
+      expect(link?.getAttribute("href")).toBe("https://marketplace.zoom.us/user/installed");
+      expect(link?.getAttribute("target")).toBe("_blank");
+    }
+  });
 
   async function openAddRoster() {
     render(ConfigWorkspace, { language: "en", roster: [], aliases: [] });

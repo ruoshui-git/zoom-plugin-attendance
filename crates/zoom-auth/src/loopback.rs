@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::applink::{CallbackOutcome, CallbackParams};
-use crate::{AuthError, Secret};
+use crate::{pkce, AuthError, Secret};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectTarget {
@@ -155,7 +155,7 @@ fn matching_state(query: &str, expected_state: &str) -> bool {
         url::form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| key == "state");
     states
         .next()
-        .is_some_and(|(_, state)| !state.is_empty() && state == expected_state)
+        .is_some_and(|(_, state)| pkce::state_matches(expected_state, &state))
         && states.next().is_none()
 }
 
@@ -256,6 +256,9 @@ mod tests {
                 "/callback?error=do-not-display",
                 "/callback?code=x&state=correct&state=correct",
                 "/callback?code=x&state=wrong",
+                "/callback?code=x&state=corr",
+                "/callback?code=x&state=correX",
+                "/callback?code=x&state=correctX",
                 "/callback?code=&state=correct",
                 "/callback?code=x&error=do-not-display&state=correct",
             ] {
@@ -264,7 +267,7 @@ mod tests {
                 assert!(!response.contains("do-not-display"));
             }
             assert!(
-                request(port, "/callback?code=abc%20123&state=correct").starts_with("HTTP/1.1 200")
+                request(port, "/callback?code=abc%20123&state=corre").starts_with("HTTP/1.1 200")
             );
         });
         let result = server.wait("correct", Duration::from_secs(5)).unwrap();

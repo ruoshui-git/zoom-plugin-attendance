@@ -153,7 +153,7 @@ pub fn sign_out(store: &TokenStore) -> Result<bool, AuthError> {
                 }
             }
             if let Err(e) = &ok {
-                log::warn!("token revocation failed (local tokens are still deleted): {e}");
+                log::info!("Zoom access could not be revoked: {e}");
             }
             ok.is_ok()
         }

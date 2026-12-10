@@ -2,7 +2,7 @@ import { get } from "svelte/store";
 import { uiLanguage } from "./i18n-core";
 
 export const t = (zh: string, en: string) =>
-  get(uiLanguage) === "zh-CN" ? zh : en;
+  get(uiLanguage).startsWith("zh") ? zh : en;
 export const dateTime = (value: string | number | Date) =>
   new Intl.DateTimeFormat(get(uiLanguage) === "zh-CN" ? "zh-CN" : "en", {
     dateStyle: "medium",

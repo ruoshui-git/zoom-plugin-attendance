@@ -30,7 +30,7 @@ Run this on Windows from the freshly packaged repository with the deployed callb
    Start-Process 'org.attendflow.desktop:/oauth/callback?state=example&code=example'
    ```
 
-4. Sign out and close the app. Open the deployed landing page and click **Connect with Zoom**. Allow the browser request to open AttendFlow Desktop, then complete sign-in. Check that a single app window opens and that the same app comes back to the foreground.
+4. Sign out. Check that the confirmation describes signing out on this computer and keeping attendance records. If Zoom access could not be revoked, click **Open Zoom Added Apps** and check that the Marketplace opens in the system browser. Close the app, open the deployed landing page, and click **Connect with Zoom**. Allow the browser request to open AttendFlow Desktop, then complete sign-in. Check that a single app window opens and that the same app comes back to the foreground.
 
    ```powershell
    Start-Process 'https://www.attendflow.org/desktop/connect/'

@@ -177,7 +177,7 @@ impl Attempts {
 
     pub fn accept_web(&mut self, callback: Callback) -> Result<Accepted, Rejected> {
         let attempt = self.waiting(Mode::Web)?;
-        if attempt.state != callback.state {
+        if !pkce::state_matches(attempt.state.expose(), callback.state.expose()) {
             return Err(Rejected::StateMismatch);
         }
         Ok(attempt.accept(callback.outcome))
@@ -384,6 +384,34 @@ mod tests {
             .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn accepts_zoom_state_prefix_and_rejects_too_short_wrong_or_long_states() {
+        let mut attempts = Attempts::default();
+        let started = attempts
+            .begin(&web(), Mode::Web, RECEIVE_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let full = state(&started);
+        assert_eq!(full.expose().len(), 32);
+        let prefix = &full.expose()[..5];
+        let wrong_head = if prefix.starts_with('A') { 'B' } else { 'A' };
+        for invalid in [
+            prefix[..4].to_owned(),
+            format!("{wrong_head}{}", &prefix[1..]),
+            format!("{}A", full.expose()),
+        ] {
+            assert!(matches!(
+                attempts.accept_web(code(Secret::new(invalid))),
+                Err(Rejected::StateMismatch)
+            ));
+            assert!(attempts.waiting_url().is_some());
+        }
+        assert!(matches!(
+            attempts.accept_web(code(Secret::new(prefix))),
+            Ok(Accepted::Exchange(_))
+        ));
     }
 
     #[test]
