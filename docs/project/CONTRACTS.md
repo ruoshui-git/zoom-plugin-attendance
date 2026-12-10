@@ -1,7 +1,8 @@
 # Contracts (frozen)
 
-**v1.2, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
-`REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013). Change only through a root-approved amendment plus a decision in
+**v1.3, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
+`REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013; v1.3 adds `state` prefix
+matching and sign-out wording in §8, D-014/D-015). Change only through a root-approved amendment plus a decision in
 `DECISIONS.md`. Workers who find a gap stop and report a `CONTRACT ISSUE`.
 
 ## §1 Identifiers
@@ -154,8 +155,24 @@ a window itself:
   client ID, exact redirect URI, random `state`, PKCE verifier, monotonic deadline, and a
   phase: `waiting` → `exchanging` → done/failed. It is published before the browser opens.
   A new sign-in replaces only a finished attempt.
+- **State matching (D-014):** Zoom returns only the first 5 characters of `state` with
+  the public client ID and the HTTPS redirect (verified 2026-12-10: sent 32 characters,
+  got 5). The attempt's `state` stays 32 random base64url characters. A returned `state`
+  **matches** when it is at least 5 characters long and the attempt's `state` starts with
+  it (full equality also matches). The same rule applies in web and loopback mode and
+  wherever §7 says "`state` differs/matches". Shorter or non-prefix values are a mismatch.
+  CSRF and code-injection protection rests on PKCE (RFC 9700 §2.1.1); `state` correlates
+  the response with the current attempt.
 - **Deadline:** 300 s for receiving the callback (reason `sign_in_timeout`); the exchange
   has its own bounded HTTP timeout (30 s).
+- **Sign-out wording (D-015):** Zoom's revoke endpoint rejects public clients (`400
+  invalid_client`), so revoke stays best effort and normally fails. The UI must not
+  claim access was removed unless the response has `revoked: true`: the confirm dialog
+  says it signs out on this computer and keeps attendance records; after a sign-out
+  without revocation, the toast or a note says how to remove access fully: Zoom App
+  Marketplace > Manage > Added Apps (`https://marketplace.zoom.us/user/installed`), opened
+  in the system browser. English and Chinese. The revoke failure is logged once at info
+  level, not as a warning.
 - **Sign-out** invalidates the current attempt: an exchange finishing after sign-out (or
   after the attempt was replaced) must not save tokens. Use an attempt generation check
   under the token-store write.
