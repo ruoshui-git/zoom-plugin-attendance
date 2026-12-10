@@ -7,3 +7,5 @@ Root adds a row when it delegates and updates it on completion. A retry gets a s
 | 0.1 | Preflight, bootstrap `docs/project/`, baseline (Rust 169 pass / 2 ignored; UI 240) | Windows | root | — | `main` | Done |
 | ZR.0 | Production PKCE check (D-004) | Windows | root + owner | — | spike script | Done: confidential `rLac…` → invalid_client; public `_up3N…` + HTTPS redirect → exchange OK, no secret (D-013). Revoke returned HTTP 400: re-checking |
 | ZRC | Independent review of CONTRACTS.md v1.0 | Windows (shared, read-only) | codex_ws5 / gpt-6.2-sol | `5cb46792` | report: 4 High, 7 Medium → v1.1 | Done |
+| ZR.1 | Desktop orchestrator: ZR-2..ZR-5 (phase 0 zoom-auth, slice A cli, slice B launcher/MSIX) | Windows (worktree) | codex_ws1 / gpt-6.2-sol high | `87cd7d8e` | `integration/zr` | Running |
+| ZR.2 | Website callback + connect pages (ZR-6, ZR-7) | zoom-tracker (shared + cd) | codex_ws2 / gpt-6.2-sol high | `f5d18ab8` | zoom-tracker `desktop-oauth-pages` (commit only) | Running |
