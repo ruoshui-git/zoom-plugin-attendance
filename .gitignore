@@ -34,3 +34,6 @@ Thumbs.db
 /apps/desktop-ui/dist/
 
 /apps/desktop-ui/screenshots/
+
+# Local-only notes (host-specific values)
+*.local.md
