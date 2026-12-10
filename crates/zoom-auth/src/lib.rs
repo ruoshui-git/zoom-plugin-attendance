@@ -140,31 +140,29 @@ impl PendingLogin {
     }
 }
 
-/// Signs out: revokes the grant at Zoom (best effort, so the app also leaves the
-/// user's Zoom "Added apps") and always deletes the local token store.
-/// Returns whether Zoom confirmed the revocation.
+/// Tries to revoke Zoom access with either token. Public clients normally
+/// receive a rejection and their users can remove access in Zoom Added Apps.
+pub fn revoke_grant(tokens: &TokenSet) -> bool {
+    let revoke = |token| token::revoke(&tokens.client_id, token);
+    let result = revoke(&tokens.access_token)
+        .or_else(|error| tokens.refresh_token.as_ref().map_or(Err(error), revoke));
+    if let Err(error) = &result {
+        log::info!("Zoom access could not be revoked: {error}");
+    }
+    result.is_ok()
+}
+
+/// Clears local tokens and reports whether Zoom also confirmed revocation.
 pub fn sign_out(store: &TokenStore) -> Result<bool, AuthError> {
-    let revoked = match store.load() {
-        Ok(Some(t)) => {
-            let mut ok = token::revoke(&t.client_id, &t.access_token);
-            if ok.is_err() {
-                if let Some(rt) = &t.refresh_token {
-                    ok = token::revoke(&t.client_id, rt);
-                }
-            }
-            if let Err(e) = &ok {
-                log::info!("Zoom access could not be revoked: {e}");
-            }
-            ok.is_ok()
-        }
-        Ok(None) => false,
+    let tokens = match store.load() {
+        Ok(tokens) => tokens,
         Err(e) => {
             log::warn!("token store unreadable during sign-out; deleting it: {e}");
-            false
+            None
         }
     };
     store.clear()?;
-    Ok(revoked)
+    Ok(tokens.as_ref().is_some_and(revoke_grant))
 }
 
 /// Refreshes now, even if the access token has not expired (re-persisting the
