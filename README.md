@@ -41,7 +41,7 @@ AttendFlowDesktop.exe          windowless launcher (Start menu / MSIX entry poin
        ├─ zoom-bridge           safe Rust API ── extern "C" ── thin C++ adapter
        │    └─ zToolSuiteIPCProxy.dll (official Zoom Plugin SDK, delay-loaded)
        │         └─ local IPC ── Zoom Workplace
-       ├─ zoom-auth             OAuth 2.0 + PKCE, loopback redirect, DPAPI token store
+       ├─ zoom-auth             OAuth 2.0 + PKCE, app-link callback, DPAPI token store
        ├─ attend-engine         attendance rules (sessions, late / left early, reactions)
        ├─ attend-store          SQLite: meetings, events, roster, profiles
        └─ HTTP + WebSocket on 127.0.0.1 ── UI (apps/desktop-ui, Svelte)
@@ -90,10 +90,11 @@ without Zoom, use `.\scripts\run.ps1 serve --fake --ui apps\desktop-ui\dist`. It
 data in a temporary folder.
 
 Release builds have the Marketplace public client ID built in, so users only click
-**Sign in with Zoom**. For development, sign in with your own Development client ID:
+**Sign in with Zoom**. For development, sign in with the Development public client ID
+(setup and the hidden loopback setting: [docs/SETUP.md](docs/SETUP.md)):
 
 ```powershell
-.\scripts\run.ps1 config init --client-id <Development Client ID>
+.\scripts\run.ps1 config init --client-id <Development public client ID>
 .\scripts\run.ps1 auth login          # browser sign-in; same user as Zoom Workplace
 .\scripts\run.ps1 connect --seconds 20
 ```
@@ -110,7 +111,7 @@ Release builds have the Marketplace public client ID built in, so users only cli
 | `crates/attend-engine` | Attendance rules shared by live view and records |
 | `crates/attend-store` | SQLite storage and event-log import |
 | `crates/zoom-bridge` | FFI: `native/zc_bridge.h` C ABI, C++ adapter, safe Rust session API |
-| `crates/zoom-auth` | PKCE, loopback listener, token endpoint, DPAPI store |
+| `crates/zoom-auth` | PKCE, app-link parser, sign-in attempts, optional loopback listener, token endpoint, DPAPI store |
 | `apps/desktop-ui` | Svelte UI (Live, Records, Configuration, Settings) |
 | `packaging/` | Icons, Windows resources, MSIX manifest template |
 | `scripts/` | Reproducible PowerShell build, test, run and package scripts |

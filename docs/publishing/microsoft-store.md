@@ -79,7 +79,8 @@ Other options, for reference:
      > Requires Zoom Workplace for Windows (7.0.2+) running and signed in, and a Zoom
      > account. Without Zoom the app opens and shows a "Sign in with Zoom" banner;
      > Settings, Configuration (Load example data) and Records are usable offline.
-     > Sign-in uses the system browser (OAuth PKCE with a loopback redirect).
+     > Sign-in uses the system browser (OAuth PKCE); the result returns to the app through
+     > its registered org.attendflow.desktop: protocol.
 7. Certification usually takes a few business days. After it passes, put the Store URL in
    `zoom-tracker/www/src/lib/desktop.ts` (`desktopStoreUrl`) and redeploy the website.
 

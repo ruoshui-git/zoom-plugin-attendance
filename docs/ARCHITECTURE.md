@@ -72,9 +72,13 @@ cargo warning), links `zToolSuiteIPCProxy.lib` and passes `/DELAYLOAD:zToolSuite
 
 ## OAuth
 
-Authorization Code + PKCE (S256), `state` check, loopback redirect bound to
-127.0.0.1/::1 only on the registered port, system browser via `ShellExecuteW`,
-token exchange with `client_id` (public client) — no backend, no secret in the
-binary. Tokens (incl. rotated refresh tokens) stored with DPAPI
+Authorization Code + PKCE (S256), `state` check (Zoom returns a 5-character prefix,
+which is matched), system browser via `ShellExecuteW`. Zoom redirects to the static page
+`https://www.attendflow.org/desktop/oauth/callback/`, which opens
+`org.attendflow.desktop:/oauth/callback?code=…&state=…`; the launcher (registered per user, or
+by the MSIX manifest) POSTs the link to the running app's `/api/link` on 127.0.0.1:47812,
+which matches it to its single pending sign-in. Token exchange with `client_id` (public
+client) — no backend, no secret in the binary. A loopback redirect remains as a hidden
+developer setting (`loopback_redirect_uri`). Tokens (incl. rotated refresh tokens) stored with DPAPI
 (`CryptProtectData`, user scope, app entropy). Refresh happens automatically in
 `zoom_auth::valid_tokens` when < 2 minutes remain.
