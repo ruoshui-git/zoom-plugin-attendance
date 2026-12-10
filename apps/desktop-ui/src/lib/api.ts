@@ -683,7 +683,13 @@ export async function zoomSignIn() {
     () => null,
   );
   if (!response?.ok) {
-    toast.error(t("无法开始登录", "Could not start sign-in"));
+    const data = await response?.json().catch(() => null);
+    toast.error(data?.error === "web_sign_in_needs_port_47812"
+      ? t(
+          "网页登录需要端口 47812。请在桌面应用中登录、运行 attendflow-cli auth login，或配置本机回环重定向。",
+          "Web sign-in needs port 47812. Sign in from the desktop app, run attendflow-cli auth login, or configure a loopback redirect.",
+        )
+      : t("无法开始登录", "Could not start sign-in"));
   }
 }
 export async function zoomSignOut() {
@@ -691,8 +697,8 @@ export async function zoomSignOut() {
     !(await confirmDialog({
       title: t("退出 Zoom 登录", "Sign out of Zoom"),
       message: t(
-        "退出 Zoom 登录，并从你的 Zoom 账号中移除出勤助手桌面版？考勤记录会保留在这台电脑上。",
-        "Sign out and remove AttendFlow Desktop from your Zoom account? Your attendance records stay on this computer.",
+        "要在这台电脑上退出 Zoom 登录吗？出勤助手桌面版会保留考勤记录。",
+        "Sign out of Zoom on this computer? Your attendance records will stay here.",
       ),
       destructive: true,
     }))
@@ -702,17 +708,27 @@ export async function zoomSignOut() {
     () => null,
   );
   const data = response ? await response.json().catch(() => ({})) : {};
-  (response?.ok ? toast.success : toast.error)(
-    response?.ok
-      ? data.revoked
-        ? t("已退出 Zoom 并移除授权", "Signed out and access removed")
-        : t(
-            "已退出。请在 Zoom 网站的“已添加的应用”中移除 AttendFlow Desktop。",
-            "Signed out. Remove AttendFlow Desktop under Added apps on the Zoom website.",
-          )
-      : t("退出失败", "Sign-out failed"),
-  );
-  return !!response?.ok;
+  if (!response?.ok) {
+    toast.error(t("退出失败", "Sign-out failed"));
+    return false;
+  }
+  if (data?.revoked === true) {
+    toast.success(t("已退出 Zoom 并移除授权", "Signed out and access removed"));
+  } else {
+    toast.show(
+      t(
+        "已在这台电脑上退出 Zoom。要完全移除授权，请在 Zoom 应用市场的“管理” → “已添加的应用”中移除出勤助手桌面版。",
+        "Signed out on this computer. To remove access, remove AttendFlow Desktop in Zoom App Marketplace → Manage → Added Apps.",
+      ),
+      "success",
+      15000,
+      {
+        href: "https://marketplace.zoom.us/user/installed",
+        label: t("打开 Zoom 已添加的应用", "Open Zoom Added Apps"),
+      },
+    );
+  }
+  return true;
 }
 export async function zoomAction(action: string) {
   if (action === "switch_account") {

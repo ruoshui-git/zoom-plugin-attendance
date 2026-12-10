@@ -5,8 +5,10 @@ import { get } from "svelte/store";
 import ConfigWorkspace from "./ConfigWorkspace.svelte";
 import RecordsPage from "../pages/RecordsPage.svelte";
 import RecordDetail from "../pages/records/RecordDetail.svelte";
+import Toast from "./common/Toast.svelte";
+import { uiLanguage } from "./i18n-core";
 import * as stores from "./stores";
-import { loadConfig, saveSettings, switchMode } from "./api";
+import { loadConfig, saveSettings, switchMode, zoomSignOut } from "./api";
 import { toast } from "./toast";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -14,6 +16,39 @@ const toastTexts = () => get(toast).map((item: any) => `${item.type}:${item.mess
 
 describe("action feedback (busy states and toasts)", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); toast.clear(); });
+
+  it.each([
+    { language: "en", revoked: false, confirmation: /on this computer.*attendance records/i, message: /Signed out on this computer/, action: "Open Zoom Added Apps" },
+    { language: "en", revoked: true, confirmation: /on this computer.*attendance records/i, message: /Signed out and access removed/, action: "Open Zoom Added Apps" },
+    { language: "zh-CN", revoked: false, confirmation: /这台电脑.*保留考勤记录/, message: /已在这台电脑上退出 Zoom/, action: "打开 Zoom 已添加的应用" },
+  ] as const)("reports Zoom sign-out for $language with revoked=$revoked", async ({ language, revoked, confirmation, message, action }) => {
+    const previous = get(uiLanguage);
+    uiLanguage.set(language);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ revoked }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const confirm = vi.fn((event: Event) => {
+      (event as CustomEvent).detail.resolve(true);
+    });
+    try {
+      window.addEventListener("attendflow:confirm", confirm, { once: true });
+      expect(await zoomSignOut()).toBe(true);
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+        detail: expect.objectContaining({ message: expect.stringMatching(confirmation) }),
+      }));
+      expect(fetchMock).toHaveBeenCalledWith("/api/zoom/sign-out", { method: "POST" });
+      render(Toast, { toasts: get(toast), onDismiss: toast.dismiss });
+      expect(screen.getByText(message)).toBeTruthy();
+      const link = screen.queryByRole("link", { name: action });
+      if (revoked) {
+        expect(link).toBeNull();
+      } else {
+        expect(link?.getAttribute("href")).toBe("https://marketplace.zoom.us/user/installed");
+        expect(link?.getAttribute("target")).toBe("_blank");
+      }
+    } finally {
+      uiLanguage.set(previous);
+    }
+  });
 
   async function openAddRoster() {
     render(ConfigWorkspace, { language: "en", roster: [], aliases: [] });

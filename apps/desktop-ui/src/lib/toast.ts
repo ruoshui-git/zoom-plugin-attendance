@@ -1,5 +1,5 @@
 import { get, writable } from "svelte/store";
-import type { ToastMessage, ToastType } from "./common/toast-types";
+import type { ToastLink, ToastMessage, ToastType } from "./common/toast-types";
 
 type TimedToast = ToastMessage & { timerId: ReturnType<typeof setInterval> | null };
 const store = writable<TimedToast[]>([]);
@@ -17,8 +17,8 @@ function startTimer(item: TimedToast) {
     else store.update((items) => [...items]);
   }, 50);
 }
-function show(message: string, type: ToastType = "info", duration = 5000) {
-  const item: TimedToast = { id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`, type, message, duration, remainingTime: duration, paused: false, timerId: null };
+function show(message: string, type: ToastType = "info", duration = 5000, link?: ToastLink) {
+  const item: TimedToast = { id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`, type, message, duration, remainingTime: duration, paused: false, timerId: null, link };
   store.update((items) => [...items, item]); if (duration > 0) startTimer(item); return item.id;
 }
 export const toast = {

@@ -21,7 +21,12 @@
   {#each toasts as item (item.id)}
     <div class="toast toast-{item.type}" role="status" out:fade={{ duration: 200 }} onmouseenter={() => toast.pause(item.id)} onmouseleave={() => toast.resume(item.id)}>
       <span class="toast-icon" aria-hidden="true">{icons[item.type]}</span>
-      <span class="toast-message">{item.message}</span>
+      <div class="toast-message">
+        {item.message}
+        {#if item.link}
+          <a class="toast-link" href={item.link.href} target="_blank" rel="noopener noreferrer">{item.link.label}</a>
+        {/if}
+      </div>
       <Tooltip text={t("关闭", "Close")}><button type="button" class="toast-dismiss" onclick={() => onDismiss(item.id)} aria-label={t("关闭", "Close")}>✕</button></Tooltip>
       {#if item.duration > 0}<div class="toast-progress"><div class="toast-progress-bar" class:paused={item.paused} style="width: {progress.get(item.id) ?? 100}%"></div></div>{/if}
     </div>
@@ -34,6 +39,7 @@
   .toast-success{border-left-color:var(--success)}.toast-error{border-left-color:var(--danger)}.toast-warning{border-left-color:var(--warning)}.toast-info{border-left-color:var(--accent)}
   .toast-icon{flex:none;width:1.25rem;font-size:1rem;font-weight:700;text-align:center;color:var(--accent)}.toast-success .toast-icon{color:var(--success)}.toast-error .toast-icon{color:var(--danger)}.toast-warning .toast-icon{color:var(--warning)}
   .toast-message{flex:1;min-width:0;font-size:max(12px,var(--font-body));line-height:1.45;white-space:pre-wrap;color:var(--text)}
+  .toast-link{display:block;width:fit-content;color:var(--accent);text-decoration:underline}
   .toast-dismiss{flex:none;width:1.75rem;min-height:1.75rem;margin:-.25rem -.25rem 0 0;padding:0;border:0;background:transparent;color:var(--muted);font-size:1rem}.toast-dismiss:hover{background:var(--surface-soft);color:var(--text)}
   .toast-progress{position:absolute;bottom:0;left:0;right:0;height:3px;background:var(--line);border-radius:0 0 calc(var(--radius-md) - 1px) max(0px,calc(var(--radius-md) - 4px));overflow:hidden}.toast-progress-bar{height:100%;background:currentColor;transition:width .05s linear}.toast-progress-bar.paused{transition:none}.toast-success .toast-progress-bar{color:var(--success)}.toast-error .toast-progress-bar{color:var(--danger)}.toast-warning .toast-progress-bar{color:var(--warning)}.toast-info .toast-progress-bar{color:var(--accent)}
   @keyframes toast-in{from{transform:translateX(30%);opacity:0}to{transform:translateX(0);opacity:1}}

@@ -3,11 +3,12 @@
 //! The SDK worker (`serve::sdk_loop`) and the sign-in/sign-out endpoints report
 //! here; changes are broadcast to the UI as `{"type":"zoom_status",...}`.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use zoom_auth::AuthError;
+use zoom_auth::attempt::Attempts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomState {
@@ -70,11 +71,24 @@ pub struct ZoomLink {
     pub wake: AtomicBool,
     /// Set by sign-out: the worker drops its SDK session.
     pub sign_out: AtomicBool,
-    /// Browser sign-ins in flight; while > 0 the worker does not report `SignedOut`.
-    pub login_pending: AtomicUsize,
-    /// Authorize URL of the sign-in waiting for its redirect (one at a time).
-    /// "Sign in" again just reopens this URL.
-    pub login_url: Mutex<Option<String>>,
+    pub auth: Mutex<AuthState>,
+}
+
+/// Lock before changing attempts, writing tokens or reporting auth-derived SDK status.
+#[derive(Default)]
+pub struct AuthState {
+    pub attempts: Attempts,
+    pub signing_out: bool,
+    /// Invalidates SDK work and refreshes started before a sign-in or sign-out.
+    pub revision: u64,
+    /// The last attempt whose authorize page a browser launch showed.
+    pub browser_opened: Option<zoom_auth::attempt::Generation>,
+}
+
+impl AuthState {
+    pub fn sdk_current(&self, revision: u64) -> bool {
+        self.revision == revision && !self.signing_out && !self.attempts.is_active()
+    }
 }
 
 impl Default for ZoomLink {
@@ -83,8 +97,7 @@ impl Default for ZoomLink {
             status: Mutex::new(ZoomStatus::new(ZoomState::Connecting, "")),
             wake: AtomicBool::new(false),
             sign_out: AtomicBool::new(false),
-            login_pending: AtomicUsize::new(0),
-            login_url: Mutex::new(None),
+            auth: Mutex::new(AuthState::default()),
         }
     }
 }

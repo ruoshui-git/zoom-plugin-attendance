@@ -4,12 +4,13 @@
 //!   doctor              environment / SDK / DLL / Zoom Workplace / auth checks
 //!   selftest            Rust<->C++ interop self-tests (no Zoom needed)
 //!   config init|show    non-secret config (%APPDATA%\AttendFlowDesktop\config.toml)
-//!   auth login|status|logout   OAuth PKCE via loopback, DPAPI token store
+//!   auth login|status|logout   OAuth PKCE and DPAPI token store
 //!   connect             init SDK, authenticate over IPC, print events
 //!   participants        (in a meeting) GetParticipantsList / GetMySelf / meeting info
 
 mod config;
 mod connection;
+mod link;
 mod serve;
 mod record;
 mod record_export;
@@ -52,7 +53,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
-    /// OAuth (Authorization Code + PKCE, loopback redirect).
+    /// OAuth (Authorization Code + PKCE).
     Auth {
         #[command(subcommand)]
         cmd: AuthCmd,
@@ -80,14 +81,17 @@ enum Cmd {
     },
     /// Run the local companion HTTP and WebSocket server.
     Serve {
-        #[arg(long, default_value_t = 47812)] port: u16,
+        #[arg(long, default_value_t = zoom_auth::applink::RECEIVER_PORT)] port: u16,
         #[arg(long)] ui: Option<std::path::PathBuf>,
         #[arg(long)] open: bool,
         #[arg(long = "allow-origin")] allow_origin: Vec<String>,
         #[arg(long)] fake: bool,
     },
     /// Run the native AttendFlow Desktop window with the local companion server.
-    App,
+    App {
+        #[arg(long, hide = true)]
+        link: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -98,6 +102,8 @@ enum ConfigCmd {
         client_id: String,
         #[arg(long, default_value = config::DEFAULT_REDIRECT_URI)]
         redirect_uri: String,
+        #[arg(long, hide = true)]
+        loopback_redirect: Option<String>,
     },
     /// Print the effective configuration.
     Show,
@@ -107,7 +113,7 @@ enum ConfigCmd {
 enum AuthCmd {
     /// Open the browser, sign in, store tokens with DPAPI.
     Login {
-        #[arg(long, default_value_t = 300)]
+        #[arg(long, default_value_t = zoom_auth::attempt::RECEIVE_TIMEOUT.as_secs())]
         timeout: u64,
     },
     /// Show whether tokens exist (never prints them).
@@ -128,21 +134,66 @@ fn main() {
             std::process::exit(1);
         }
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .build();
+    log::set_max_level(logger.filter());
+    log::set_boxed_logger(Box::new(AppLogger(logger))).expect("initialize app logger");
     if let Err(e) = run(Cli::parse()) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
 }
 
+struct AppLogger(env_logger::Logger);
+
+impl log::Log for AppLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        // ureq wire diagnostics can include raw OAuth form and response bodies.
+        let transport = metadata.target().split("::").next();
+        !matches!(transport, Some("ureq" | "ureq_proto")) && self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn logger_keeps_oauth_transport_out_of_trace_output() {
+    use log::{Level, LevelFilter, Log, Metadata};
+
+    let logger = AppLogger(env_logger::Builder::new().filter_level(LevelFilter::Trace).build());
+    for target in ["ureq::run", "ureq_proto::util"] {
+        assert!(!logger.enabled(&Metadata::builder().level(Level::Trace).target(target).build()));
+    }
+    assert!(logger.enabled(&Metadata::builder().level(Level::Info).target("zoom_auth::attempt").build()));
+}
+
 fn run(cli: Cli) -> Result<()> {
-    match cli.cmd.unwrap_or(Cmd::App) {
+    match cli.cmd.unwrap_or(Cmd::App { link: None }) {
         Cmd::Doctor => doctor(),
         Cmd::Selftest => selftest(),
         Cmd::Config { cmd } => match cmd {
-            ConfigCmd::Init { client_id, redirect_uri } => {
-                zoom_auth::loopback::parse_redirect(&redirect_uri)?;
-                let cfg = Config { client_id: client_id.trim().into(), redirect_uri, ..Config::default() };
+            ConfigCmd::Init { client_id, redirect_uri, loopback_redirect } => {
+                let cfg = Config {
+                    client_id: client_id.trim().into(),
+                    redirect_uri: if redirect_uri.trim().is_empty() {
+                        config::DEFAULT_REDIRECT_URI.into()
+                    } else {
+                        redirect_uri
+                    },
+                    loopback_redirect_uri: loopback_redirect.filter(|uri| !uri.trim().is_empty()).unwrap_or_default(),
+                    domain: config::DEFAULT_DOMAIN.into(),
+                    ..Config::default()
+                };
+                cfg.validate()?;
                 let p = cfg.save()?;
                 println!("wrote {}", p.display());
                 Ok(())
@@ -150,8 +201,9 @@ fn run(cli: Cli) -> Result<()> {
             ConfigCmd::Show => {
                 let cfg = Config::load()?;
                 println!("config file : {}", config::config_path()?.display());
-                println!("client_id   : {}", if cfg.client_id.is_empty() { "<unset>" } else { &cfg.client_id });
-                println!("redirect_uri: {}", cfg.redirect_uri);
+                println!("client_id   : {} ({})", if cfg.client_id.is_empty() { "<unset>" } else { &cfg.client_id }, cfg.client_id_source.as_str());
+                println!("mode        : {}", cfg.mode().as_str());
+                println!("redirect_uri: {}", cfg.effective_redirect());
                 println!("domain      : {}", cfg.domain);
                 Ok(())
             }
@@ -161,7 +213,14 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Participants { wait, watch } => participants(wait, watch),
         Cmd::Lab { log, script, exec } => lab(log, script, exec),
         Cmd::Serve { port, ui, open, allow_origin, fake } => serve::run(port, ui, open, allow_origin, fake),
-        Cmd::App => serve::app(),
+        Cmd::App { link } => {
+            if link.as_deref().is_some_and(|input| {
+                !matches!(zoom_auth::applink::parse(input), Ok(zoom_auth::applink::AppLink::Connect))
+            }) {
+                bail!("bad_link");
+            }
+            serve::app(link.is_some())
+        }
     }
 }
 
@@ -175,7 +234,7 @@ fn open_browser(url: &str) -> Result<(), AuthError> {
         ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
     };
     if (h as isize) <= 32 {
-        return Err(AuthError::Config(format!("could not open browser; open this URL manually:\n{url}")));
+        return Err(AuthError::Config("could not open the system browser".into()));
     }
     Ok(())
 }
@@ -188,9 +247,7 @@ fn auth(cmd: AuthCmd) -> Result<()> {
             if cfg.client_id.is_empty() {
                 bail!("client_id not configured: run `attendflow-cli config init --client-id <ID>`");
             }
-            println!("Opening the browser for Zoom sign-in (redirect {}).", cfg.redirect_uri);
-            println!("Sign in as the SAME user that is signed in to Zoom Workplace.");
-            let t = zoom_auth::login_interactive(&cfg.oauth(), &store, open_browser, Duration::from_secs(timeout))?;
+            let t = link::login(&cfg, &store, Duration::from_secs(timeout))?;
             println!("Signed in. Scopes granted: {}", t.scope);
             if !t.has_scope(zoom_auth::PLUGIN_SDK_SCOPE) {
                 println!("WARNING: token lacks {} — add it to the Marketplace app scopes.", zoom_auth::PLUGIN_SDK_SCOPE);
@@ -222,7 +279,7 @@ fn auth(cmd: AuthCmd) -> Result<()> {
                 match (had, revoked) {
                     (false, _) => "no tokens stored",
                     (true, true) => "signed out: access revoked at Zoom, local tokens deleted",
-                    (true, false) => "local tokens deleted (Zoom revocation failed; remove the app under Zoom > Added apps)",
+                    (true, false) => "signed out on this computer. To remove access fully, go to Zoom App Marketplace > Manage > Added Apps.",
                 }
             );
             Ok(())
@@ -369,6 +426,12 @@ fn describe(ev: &Event) -> String {
 }
 
 fn start_session() -> Result<(Session, std::sync::mpsc::Receiver<Event>)> {
+    start_session_with_tokens(zoom_auth::valid_tokens)
+}
+
+fn start_session_with_tokens(
+    load_tokens: impl FnOnce(&TokenStore, &str) -> Result<zoom_auth::TokenSet, AuthError>,
+) -> Result<(Session, std::sync::mpsc::Receiver<Event>)> {
     if !zoom_bridge::sdk_linked() {
         bail!("built without the Zoom Plugin SDK; run scripts\\extract-sdk.ps1 and rebuild");
     }
@@ -383,7 +446,7 @@ fn start_session() -> Result<(Session, std::sync::mpsc::Receiver<Event>)> {
         );
     }
     let store = TokenStore::open_default()?;
-    let tokens = zoom_auth::valid_tokens(&store, &cfg.client_id)?;
+    let tokens = load_tokens(&store, &cfg.client_id)?;
     if !zoom_workplace_running() {
         return Err(connection::StartError::ZoomNotRunning.into());
     }
