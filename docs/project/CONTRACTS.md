@@ -1,7 +1,8 @@
 # Contracts (frozen)
 
-**v1.0, 2026-12-10, milestone ZR.** Change only through a root-approved amendment plus a
-decision in `DECISIONS.md`. Workers who find a gap stop and report a `CONTRACT ISSUE`.
+**v1.1, 2026-12-10, milestone ZR** (v1.0 amended after independent review ZRC; see
+`REVIEW_FINDINGS.md`). Change only through a root-approved amendment plus a decision in
+`DECISIONS.md`. Workers who find a gap stop and report a `CONTRACT ISSUE`.
 
 ## §1 Identifiers
 | Name | Value |
@@ -9,100 +10,172 @@ decision in `DECISIONS.md`. Workers who find a gap stop and report a `CONTRACT I
 | Web redirect URI (Zoom Development **and** Production) | `https://www.attendflow.org/desktop/oauth/callback/` (exact, with the trailing slash) |
 | Production client ID (release default) | `rLac8pwZSfaYeAnIH28uDw` |
 | Development client ID (dev builds via `-ClientId`) | `_up3N0AUTXmUr5u0F74umg` |
-| App link scheme | `attendflow-desktop` |
+| App link scheme (D-009) | `org.attendflow.desktop` |
 | Landing page (Direct Landing URL) | `https://www.attendflow.org/desktop/connect/` (zh: `/zh-cn/desktop/connect/`) |
-| App local server | `http://127.0.0.1:47812` (unchanged) |
+| App local server and the only web-mode link receiver | `http://127.0.0.1:47812` |
 
-Client IDs are public identifiers. There is still no client secret anywhere.
+Client IDs are public identifiers. There is no client secret anywhere: exchange, refresh
+and revoke send `client_id` in the form body and never an `Authorization` header. The old
+`ATTENDFLOW_CLIENT_SECRET` path is removed (D-012).
 
 ## §2 App links
-- `attendflow-desktop://oauth/callback?<params>`: `<params>` is a subset of `code`, `state`,
-  `error`, `error_description`, URL-encoded. Valid only with `state` and exactly one of
-  `code` or `error`.
-- `attendflow-desktop://connect`: no parameters (extra ones are ignored).
-- Parsing: the scheme is case-insensitive; the URL host is the action (`oauth` with path
-  `/callback`, or `connect` with path empty or `/`); anything else is `bad_link`. Links
-  longer than 4096 bytes are `bad_link`. Unknown query parameters are ignored.
-- One parser in Rust (`zoom-auth`), with tests, used by the app server and the CLI. The
-  launcher may do a lighter check (scheme + action) for its not-running fallback.
+Two links, single-slash form (RFC 8252 §7.1):
+- `org.attendflow.desktop:/oauth/callback?<params>`
+- `org.attendflow.desktop:/connect`
+
+One parser in Rust (`zoom-auth::applink`), with shared fixtures, used by the app server, the
+CLI receiver and the launcher. The website builds links with the same rules. Rules:
+1. Input is at most 4096 bytes and contains no ASCII control characters or spaces; else `bad_link`.
+2. The scheme matches case-insensitively. The URL has no authority (`//`), userinfo, port
+   or fragment; else `bad_link`.
+3. The path is exactly `/oauth/callback` or `/connect` (case-sensitive); else `bad_link`.
+4. The query is decoded once (`application/x-www-form-urlencoded`). Recognized keys:
+   `code`, `state`, `error`, `error_description`. A recognized key appearing twice is
+   `bad_link`. Unknown keys are ignored.
+5. `/oauth/callback` needs a non-empty `state` and exactly one of a non-empty `code` or a
+   non-empty `error`; else `bad_link`. `error_description` is optional and is never shown
+   raw (see §7).
+6. `/connect` ignores any query.
 
 ## §3 Website callback page `/desktop/oauth/callback/`
-- One page for both languages: text picked by `navigator.language.startsWith('zh')`.
-- If the query has `state` plus `code` or `error`: build
-  `attendflow-desktop://oauth/callback?` from **only** the §2 parameters present, call
-  `history.replaceState(null, '', location.pathname)`, then navigate once to the link
-  (`location.href = link`). Show an "Open AttendFlow Desktop" button with the same href,
-  and short help: allow the browser's prompt to open the app; if nothing happens, make
-  sure AttendFlow Desktop is running and click "Sign in with Zoom" again. With `error`,
-  say the sign-in was cancelled or failed (still forward, so the app stops waiting).
-- With no such parameters: explain that the page is part of AttendFlow Desktop sign-in,
-  and link to `/desktop/connect/`.
-- No third-party scripts, no analytics, no network requests from the page.
-- Hosting headers for `/desktop/oauth/**`: `Cache-Control: no-store`,
-  `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex`. The page must be served at the
-  exact URI in §1 with HTTP 200 (no redirect, so the query is never dropped).
+- A **standalone** HTML document built to `www/dist/desktop/oauth/callback/index.html`: it
+  does not use the shared site layout, `lang-redirect.js` or any other script or resource
+  from outside the page. One page for both languages, text picked by
+  `navigator.language.startsWith('zh')`, both languages reachable.
+- Its inline script runs first and, before anything else: reads `location.search`, then
+  calls `history.replaceState(null, '', location.pathname)` (valid or not). The payload
+  stays only in page memory.
+- If the query is a valid callback per §2 (built from only the recognized parameters
+  present), render the **"Open AttendFlow Desktop"** link with the app-link href first,
+  then make one best-effort automatic attempt (`location.href = link`). Show help: allow
+  the browser's prompt to open the app; if nothing happens, make sure AttendFlow Desktop
+  is running (zip users: start `AttendFlowDesktop.exe` once so the link type is
+  registered) and click "Sign in with Zoom" again. With `error`, say the sign-in was
+  cancelled or failed (still offer the link so the app stops waiting).
+- Otherwise: explain that the page is part of AttendFlow Desktop sign-in, and link to
+  `/desktop/connect/`.
+- No third-party scripts, no analytics, no network requests from the page. The built
+  page's inline script must be allowed by the effective CSP.
+- Hosting headers for `/desktop/oauth/**` (must override the site-wide values in the
+  actual response): `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
+  `X-Robots-Tag: noindex`. Served at the exact §1 URI with HTTP 200 (no redirect, so the
+  query is never dropped). Don't change `trailingSlash`/`cleanUrls` host-wide.
 
 ## §4 Landing page `/desktop/connect/` (en + zh-cn)
 - Says AttendFlow Desktop has no AttendFlow account: connecting means signing in with Zoom
   from the app; Zoom asks you to sign in first if you aren't.
-- Primary button "Connect with Zoom" → `attendflow-desktop://connect`.
+- Primary button "Connect with Zoom" → `org.attendflow.desktop:/connect`.
 - "Don't have AttendFlow Desktop yet?": the same download link and install steps as
-  `/desktop/`, then "come back and click Connect with Zoom".
-- Links: user guide (install-use-remove), privacy, support. Follows the site's design.
+  `/desktop/` (zip: extract and start `AttendFlowDesktop.exe` once), then "come back and
+  click Connect with Zoom".
+- Links: user guide (install-use-remove), privacy, support. Uses the site's normal layout.
 
 ## §5 Link registration
-- **Unpackaged (zip):** on every start the launcher makes sure
-  `HKCU\Software\Classes\attendflow-desktop` has `(Default)` = `URL:AttendFlow Desktop`,
-  `URL Protocol` = `""`, `DefaultIcon` = `"<launcher path>",0`, and
-  `shell\open\command (Default)` = `"<launcher full path>" "%1"`. It writes only values
-  that differ. A failure is logged, never fatal.
-- **Packaged (MSIX,** detected with `GetCurrentPackageFullName`**):** no registry writes.
-  The manifest declares `uap:Extension Category="windows.protocol"` with
-  `uap:Protocol Name="attendflow-desktop" Parameters="&quot;%1&quot;"`.
+- **Packaging detection:** call `GetCurrentPackageFullName` with a zero-length buffer:
+  `ERROR_INSUFFICIENT_BUFFER` = packaged, `APPMODEL_ERROR_NO_PACKAGE` = unpackaged, any
+  other result = skip registration and log a sanitized diagnostic.
+- **Unpackaged (zip):** on every start the launcher makes sure these `REG_SZ` values exist
+  under `HKCU\Software\Classes\org.attendflow.desktop`, writing only values that differ:
+  `(Default)` = `URL:AttendFlow Desktop`; `URL Protocol` = empty string;
+  `DefaultIcon\(Default)` = `"<launcher full path>",0`;
+  `shell\open\command\(Default)` = `"<launcher full path>" "%1"`. A failure is logged,
+  never fatal.
+- **Packaged (MSIX):** no registry writes. The manifest declares, under the existing
+  `Windows.FullTrustApplication` application, `uap3:Extension Category="windows.protocol"`
+  with `uap3:Protocol Name="org.attendflow.desktop" Parameters="&quot;%1&quot;"` and a
+  `uap:DisplayName`; `xmlns:uap3` is declared and listed in `IgnorableNamespaces`. Gate:
+  `MakeAppx` validation passes.
 
 ## §6 Launcher with a link argument
-When `argv[1]` starts with `attendflow-desktop:` (case-insensitive), the launcher never
-opens a second window:
-1. `POST http://127.0.0.1:47812/api/link`, headers `Origin: http://127.0.0.1:47812` and
-   `Content-Type: application/json`, body `{"url":"<argv[1]>"}`, timeout 5 s.
-2. 2xx: exit silently.
-3. 4xx with a §7 error: show a message box (English line, then Chinese line) for
-   `no_pending_sign_in` / `state_mismatch` ("AttendFlow Desktop isn't waiting for this
-   Zoom sign-in. Click Sign in with Zoom in the app and try again.") and `bad_link`
-   ("This AttendFlow Desktop link isn't valid.").
-4. Connection refused or timeout (nothing listening): for `connect`, start the app as
-   usual with `attendflow-cli.exe app --link <url>` (the app handles the link once its
-   server is up, as in §7); for `oauth/callback`, show the `no_pending_sign_in` message.
+If `argv` has exactly one argument after the program name and it starts with
+`org.attendflow.desktop:` (case-insensitive), the launcher parses it (§2) and never opens
+a window itself:
+1. Invalid link → message `bad_link`, exit.
+2. `POST http://127.0.0.1:47812/api/link` with headers `Host: 127.0.0.1:47812`,
+   `Origin: http://127.0.0.1:47812`, `Content-Type: application/json`, body
+   `{"url":"<link>"}`; connect timeout 2 s, response timeout 5 s.
+3. Outcomes:
+   - 2xx → exit silently.
+   - 4xx with a §7 JSON error → the matching message, exit.
+   - Connection refused (no owner) → `/connect`: start the app as usual with
+     `attendflow-cli.exe app --link <link>` (link passed as one process argument);
+     `/oauth/callback`: message `no_pending_sign_in`.
+   - Timeout, or a response that isn't a §7 JSON response (startup in progress, busy, or
+     an unexpected listener) → message `unavailable`. Never start a second app.
+4. Messages (message box, English line then Chinese line):
+   - `no_pending_sign_in` / `state_mismatch`: "AttendFlow Desktop isn't waiting for this
+     Zoom sign-in. Click Sign in with Zoom in the app and try again." /
+     "出勤助手桌面版没有在等待这次 Zoom 登录。请在应用中点击“使用 Zoom 登录”后重试。"
+   - `bad_link`: "This AttendFlow Desktop link isn't valid." / "这个出勤助手桌面版链接无效。"
+   - `unavailable`: "AttendFlow Desktop didn't respond. Wait a moment and try again." /
+     "出勤助手桌面版没有响应。请稍候再试。"
+- The launcher logs a link as its action only (never the query).
 
-## §7 `POST /api/link`
-- Origin must equal `http://127.0.0.1:47812`, else 403. Body JSON `{"url": string}`, at
-  most 8 KiB, else 400 `bad_link`.
-- `connect` → 200 `{"ok":true,"action":"connect"}`: bring the window to the front; if not
-  signed in, start sign-in exactly like the "Sign in with Zoom" button (re-open the
-  pending authorize URL if one is pending). If signed in, only focus.
-- `oauth/callback` → match `state` against the pending web sign-in:
-  - match + `code` → 200 `{"ok":true,"action":"oauth_callback"}`; the code is exchanged
-    in the background; progress is reported through the existing `zoom_status` messages.
-  - match + `error` → 200 (same body); the sign-in ends with reason `sign_in_denied`.
-  - no pending web sign-in, or its code was already delivered → 409 `{"error":"no_pending_sign_in"}`.
-  - state differs → 409 `{"error":"state_mismatch"}`; the pending sign-in keeps waiting.
-  - The window is brought to the front in every 200 case.
-- Invalid link → 400 `{"error":"bad_link"}`.
-- **Developer `auth login`** (web mode) binds `127.0.0.1:47812` for the duration of the
-  sign-in and answers the same `POST /api/link` for `oauth/callback` only (other links →
-  400 `bad_link`). If the port is taken it exits with "AttendFlow Desktop is running: sign
-  in from the app".
-- Logging: never log `code`, `state`, the verifier or tokens; log a link as its action only.
+## §7 Receivers: `POST /api/link`
+- **Who listens (D-011):** only a process that has bound `127.0.0.1:47812` itself. The
+  `app` command confirms its own server bound before creating the window; if the bind
+  fails, it logs and exits without opening a window (one app per user session). `app
+  --link <link>` accepts only a valid `/connect` link and handles it once, after the
+  server is bound and the window event loop is ready, exactly like a warm `/connect`.
+- **Request checks:** method POST, `Host` exactly `127.0.0.1:47812`, `Origin` exactly
+  `http://127.0.0.1:47812` (a narrower rule than the general `strict_origin`: no
+  `localhost`, no configured extra origins), `Content-Type: application/json`, no CORS
+  headers in the response. Failed Host/Origin → 403. Body over 8 KiB, malformed JSON or
+  a link failing §2 → 400 `{"error":"bad_link"}`.
+- **`/connect`** → 200 `{"ok":true,"action":"connect"}`. Restore and focus the window
+  through the event loop (Windows may only flash the taskbar; acceptable). If not signed in
+  and no attempt is pending, start sign-in exactly like the "Sign in with Zoom" button. If
+  an attempt is waiting for its callback, re-open its authorize URL. If an attempt is
+  exchanging its code, or the user is signed in, only focus. (D-010: an outside page may
+  trigger this; the browser's open-app prompt is the user's confirmation.)
+- **`/oauth/callback`** against the single current attempt (§8), validated and consumed
+  atomically under one lock:
+  - no attempt, attempt in loopback mode, or attempt already past waiting → 409
+    `{"error":"no_pending_sign_in"}`.
+  - `state` differs → 409 `{"error":"state_mismatch"}`; the attempt keeps waiting.
+  - `state` matches + `code` → 200 `{"ok":true,"action":"oauth_callback"}`; the attempt
+    moves to exchanging and the code is exchanged in the background.
+  - `state` matches + `error` → 200 (same body); the attempt ends with reason
+    `sign_in_denied` and a fixed message (Zoom's `error_description` is not shown raw).
+  - The window is focused in every 200 case.
+- **Developer `auth login`** (web mode): before opening the browser it checks that
+  `HKCU\Software\Classes\org.attendflow.desktop\shell\open\command` exists (else exits:
+  "Run AttendFlowDesktop.exe once to register its link type, or use the loopback
+  setting"), then binds `127.0.0.1:47812` (if taken: "AttendFlow Desktop is running: sign
+  in from the app") and answers the same `POST /api/link` for `/oauth/callback` only (other
+  valid links → 400 `bad_link`). It honours `--timeout`.
+- **Alternate ports:** `serve --port <p>` with `p != 47812` refuses a web-mode sign-in
+  before opening the browser (409 `{"error":"web_sign_in_needs_port_47812"}`), pointing
+  to the desktop app, `auth login`, or the loopback setting.
 
-## §8 Redirect modes and configuration
-- `Config.redirect_uri` defaults to the §1 web redirect URI; it must be `https://`.
-  `ATTENDFLOW_REDIRECT_URI` still overrides it.
-- A `redirect_uri` loaded from an existing `config.toml` that is a loopback URL (the old
-  default) is replaced in memory by the web default, with one warning in the log.
-- **Hidden loopback setting (D-005):** `loopback_redirect_uri` in `config.toml` (default
-  empty) or `ATTENDFLOW_LOOPBACK_REDIRECT_URI`. When non-empty, sign-in uses the existing
-  loopback listener (fresh ephemeral port, unchanged behaviour) with that URI, and
-  `/api/link` callbacks are refused with `no_pending_sign_in`. `config init` gets
-  `--loopback-redirect <url>`; `config show` prints the active mode.
-- Pending web sign-ins expire after 300 s (reason `sign_in_timeout`), as today.
-- `app.log` keeps printing `client_id`, mode and redirect URI per sign-in.
+## §8 Sign-in attempts, modes and configuration
+- **One attempt record** (per app process; the CLI has its own): mode (web or loopback),
+  client ID, exact redirect URI, random `state`, PKCE verifier, monotonic deadline, and a
+  phase: `waiting` → `exchanging` → done/failed. It is published before the browser opens.
+  A new sign-in replaces only a finished attempt.
+- **Deadline:** 300 s for receiving the callback (reason `sign_in_timeout`); the exchange
+  has its own bounded HTTP timeout (30 s).
+- **Sign-out** invalidates the current attempt: an exchange finishing after sign-out (or
+  after the attempt was replaced) must not save tokens. Use an attempt generation check
+  under the token-store write.
+- **Effective configuration:** each value comes from env, then `config.toml`, then the
+  built-in default; an empty value counts as unset.
+  - `client_id`: `ATTENDFLOW_CLIENT_ID` → file → built-in.
+  - `redirect_uri`: `ATTENDFLOW_REDIRECT_URI` → file → §1 web URI. Must be an `https://`
+    URL. A loopback value loaded from an existing file (the old default) is replaced by the
+    web default in memory with one warning in the log, never turned into loopback mode.
+  - **Hidden loopback setting (D-005):** `ATTENDFLOW_LOOPBACK_REDIRECT_URI` → file key
+    `loopback_redirect_uri` → empty. Must be `http://127.0.0.1:<port>/<path>` or
+    `http://[::1]:<port>/<path>` (numeric only). When set, sign-in uses the loopback
+    listener with a fresh ephemeral port (as today), and `/api/link` callbacks get
+    `no_pending_sign_in`. It only works with a client ID whose Zoom allow list contains
+    that URL, i.e. a separate private development app.
+  - The loopback listener validates `state` before looking at `code` or `error`; a
+    mismatched or malformed request is answered with an error page and does not consume
+    the attempt.
+- `config init` gets `--loopback-redirect <url>`. `config show` prints the effective
+  client ID with its source (env, file or built-in), the mode, and the redirect URI.
+- **Logging and errors:** `app.log` prints client ID, mode and redirect URI per attempt.
+  Never log or put into error messages `code`, `state`, the verifier, tokens, the
+  authorize URL's query, or a link's query (this includes the browser-open failure, which
+  today embeds the authorize URL).

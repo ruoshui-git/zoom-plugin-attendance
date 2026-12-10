@@ -6,3 +6,4 @@ Root adds a row when it delegates and updates it on completion. A retry gets a s
 |---|---|---|---|---|---|---|
 | 0.1 | Preflight, bootstrap `docs/project/`, baseline (Rust 169 pass / 2 ignored; UI 240) | Windows | root | — | `main` | Done |
 | ZR.0 | Production PKCE check (D-004) | Windows | root + owner | — | spike script | Waiting on owner |
+| ZRC | Independent review of CONTRACTS.md v1.0 | Windows (shared, read-only) | codex_ws5 / gpt-6.2-sol | `5cb46792` | report: 4 High, 7 Medium → v1.1 | Done |

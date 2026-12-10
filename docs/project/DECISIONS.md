@@ -40,3 +40,23 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 ## D-008: Zoom console settings for resubmission (2026-12-10)
 - **Decision (owner action):** Development and Production tabs: OAuth redirect URL and PKCE redirect URL = §1 web redirect URI; OAuth allow list = that URL only (127.0.0.1 removed); Direct Landing URL = `/desktop/connect/`; "Use Public Client OAuth" on in Production.
 - **Approved by:** owner (plan approval).
+
+## D-009: App link scheme is `org.attendflow.desktop` (2026-12-10, supersedes the scheme in D-007)
+- **Decision:** reverse-domain scheme with single-slash links (`org.attendflow.desktop:/connect`), per RFC 8252 §7.1.
+- **Why:** review ZRC-06; it lowers the chance of another app claiming the same scheme. PKCE still protects a code that another handler intercepts.
+- **Approved by:** root.
+
+## D-010: Outside pages may trigger `connect` (2026-12-10)
+- **Decision:** a `connect` link from any web page may open the app and start a Zoom sign-in. The browser's "open AttendFlow Desktop?" prompt is the user's confirmation, and the worst outcome is an unwanted Zoom consent tab. No caller authentication or user-scoped rendezvous for `/api/link`: a forged callback needs the attempt's `state`, and an intercepted code needs the PKCE verifier.
+- **Why:** review ZRC-02. The landing page needs exactly this behaviour; extra IPC authentication adds complexity without protecting anything PKCE + state don't already cover.
+- **Approved by:** root.
+
+## D-011: One app per user session; only the bound owner receives links (2026-12-10)
+- **Decision:** `app` confirms its own server bound `127.0.0.1:47812` before showing a window; otherwise it exits. Today's behaviour (a second window attached to the first instance's server) is dropped.
+- **Why:** review ZRC-03; two cold `connect` activations must not produce two apps.
+- **Approved by:** root.
+
+## D-012: Remove the development client-secret path (2026-12-10)
+- **Decision:** delete `ATTENDFLOW_CLIENT_SECRET` support; all token calls are public-client calls.
+- **Why:** review ZRC-11; a stray environment variable must not change how a release build authenticates.
+- **Approved by:** root.
