@@ -10,6 +10,7 @@
 //! 6. persist the token set encrypted (DPAPI)
 
 pub mod applink;
+pub mod attempt;
 pub mod loopback;
 pub mod pkce;
 mod secret;
@@ -35,6 +36,8 @@ pub enum AuthError {
     Denied(String),
     #[error("OAuth state mismatch (possible CSRF); aborting")]
     StateMismatch,
+    #[error("timed out waiting for Zoom sign-in")]
+    SignInTimeout,
     #[error("HTTP error: {0}")]
     Http(String),
     #[error("token endpoint returned HTTP {status}: {detail}")]
