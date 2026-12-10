@@ -97,7 +97,7 @@ impl Key {
         let name = wide(name);
         let expected = wide(value);
         let mut current = vec![0u16; expected.len()];
-        let size = (expected.len() * size_of::<u16>()) as u32;
+        let size = size_of_val(expected.as_slice()) as u32;
         let mut current_size = size;
         let mut kind = 0;
         // SAFETY: Valid key, NUL-terminated name, and an aligned buffer of current_size bytes.

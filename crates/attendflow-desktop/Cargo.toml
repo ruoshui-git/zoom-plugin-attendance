@@ -20,7 +20,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
-windows-sys = { workspace = true, features = ["Win32_Storage_Packaging_Appx", "Win32_System_Registry"] }
+windows-sys = { workspace = true, features = ["Win32_Networking_WinSock", "Win32_Storage_Packaging_Appx", "Win32_System_IO", "Win32_System_Registry"] }
 
 [dev-dependencies]
 getrandom = "0.3"

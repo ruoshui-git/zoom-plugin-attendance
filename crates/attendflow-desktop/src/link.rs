@@ -1,13 +1,23 @@
 use std::ffi::OsString;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::windows::io::AsRawSocket;
+use std::ptr::null_mut;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Bytes, client::conn::http1, header, Request};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
-use tokio::{net::TcpStream, runtime::Builder, time::timeout};
+use tokio::{
+    net::{TcpSocket, TcpStream},
+    runtime::Builder,
+    time::timeout,
+};
+use windows_sys::Win32::Networking::WinSock::{
+    WSAIoctl, SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_DEFAULT_RTT,
+    TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
+};
 use zoom_auth::applink::{AppLink, RECEIVER_PORT, SCHEME};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -77,7 +87,7 @@ fn forward_to(
         return unavailable;
     };
     runtime.block_on(async {
-        match timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        match timeout(CONNECT_TIMEOUT, connect_loopback(addr)).await {
             Ok(Ok(stream)) => timeout(response_timeout, post_link(stream, addr, url))
                 .await
                 .ok()
@@ -90,6 +100,34 @@ fn forward_to(
             _ => unavailable,
         }
     })
+}
+
+async fn connect_loopback(addr: SocketAddrV4) -> io::Result<TcpStream> {
+    let socket = TcpSocket::new_v4()?;
+    // Winsock can retry a rejected SYN past the two-second deadline. For this
+    // loopback socket, ask it to report refusal without retransmitting.
+    let settings = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: TCP_INITIAL_RTO_DEFAULT_RTT as u16,
+        // mstcpip.h defines this sentinel as (UCHAR)-2.
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0;
+    // SAFETY: The unconnected socket stays open, and the input and byte count
+    // live through this synchronous control call. It has no output buffer.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as SOCKET,
+            SIO_TCP_INITIAL_RTO,
+            (&raw const settings).cast(),
+            size_of_val(&settings) as u32,
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+            None,
+        );
+    }
+    socket.connect(addr.into()).await
 }
 
 async fn post_link(stream: TcpStream, addr: SocketAddrV4, url: &str) -> Option<Outcome> {
