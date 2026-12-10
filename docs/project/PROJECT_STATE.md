@@ -3,7 +3,7 @@
 Updated 2026-12-10. Root keeps this current after every milestone, merge or handoff. It's the first file a replacement root reads.
 
 ## Current milestone
-**ZR: Zoom Marketplace review fixes** (`REQUIREMENTS.md`, `CONTRACTS.md` v1.1, D-002..D-012).
+**ZR: Zoom Marketplace review fixes** (`REQUIREMENTS.md`, `CONTRACTS.md` v1.2, D-002..D-013).
 Zoom denied the first submission on 2026-12-10 (landing URL, loopback redirect, development client ID).
 
 Step 1 is the production PKCE check (D-004), which waits on the owner's Zoom console update (D-008).

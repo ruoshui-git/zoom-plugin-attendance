@@ -4,11 +4,11 @@
 
 Zoom denied the first submission with three notes: the Direct Landing URL doesn't let users
 integrate, loopback redirect/allow-list entries are not allowed (FQDN only), and the app
-authorizes with Development credentials. Contract: `CONTRACTS.md` v1.1.
+authorizes with Development credentials. Contract: `CONTRACTS.md` v1.2.
 
 | ID | Requirement | Repo |
 |---|---|---|
-| ZR-1 | Release builds use the **Production** client ID `rLac8pwZSfaYeAnIH28uDw` by default (`scripts/package.ps1`, docs). | desktop |
+| ZR-1 | Release builds use the **Production public** client ID `_up3N0AUTXmUr5u0F74umg` (already the `package.ps1` default); docs name it correctly and the reviewer reply shows it is Production (D-013). | desktop |
 | ZR-2 | Sign-in redirects to the HTTPS page `https://www.attendflow.org/desktop/oauth/callback/`; the page relays `code`/`state` to the app through the `org.attendflow.desktop:` link; the app keeps PKCE (S256) + `state` and exchanges the code with no client secret. | desktop |
 | ZR-3 | The `org.attendflow.desktop:` link type is registered (zip: per-user registry by the launcher; MSIX: manifest). A link hands off to the running app without opening a second window. `connect` opens or focuses the app and starts sign-in. | desktop |
 | ZR-4 | `POST /api/link` in the app, and the developer `auth login` command, accept the relayed callback per contract §7. | desktop |

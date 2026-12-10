@@ -1,15 +1,16 @@
 # Contracts (frozen)
 
-**v1.1, 2026-12-10, milestone ZR** (v1.0 amended after independent review ZRC; see
-`REVIEW_FINDINGS.md`). Change only through a root-approved amendment plus a decision in
+**v1.2, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
+`REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013). Change only through a root-approved amendment plus a decision in
 `DECISIONS.md`. Workers who find a gap stop and report a `CONTRACT ISSUE`.
 
 ## §1 Identifiers
 | Name | Value |
 |---|---|
 | Web redirect URI (Zoom Development **and** Production) | `https://www.attendflow.org/desktop/oauth/callback/` (exact, with the trailing slash) |
-| Production client ID (release default) | `rLac8pwZSfaYeAnIH28uDw` |
-| Development client ID (dev builds via `-ClientId`) | `_up3N0AUTXmUr5u0F74umg` |
+| Production **public** client ID (release default, D-013) | `_up3N0AUTXmUr5u0F74umg` |
+| Development **public** client ID (dev builds via `-ClientId`) | `Bx_BshuPT3u9Z5IQNZjSdQ` |
+| Confidential client IDs (need a secret; never used by the app) | Production `rLac8pwZSfaYeAnIH28uDw` |
 | App link scheme (D-009) | `org.attendflow.desktop` |
 | Landing page (Direct Landing URL) | `https://www.attendflow.org/desktop/connect/` (zh: `/zh-cn/desktop/connect/`) |
 | App local server and the only web-mode link receiver | `http://127.0.0.1:47812` |

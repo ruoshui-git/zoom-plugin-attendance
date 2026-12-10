@@ -60,3 +60,9 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Decision:** delete `ATTENDFLOW_CLIENT_SECRET` support; all token calls are public-client calls.
 - **Why:** review ZRC-11; a stray environment variable must not change how a release build authenticates.
 - **Approved by:** root.
+
+## D-013: The app's client ID is the Production *public* client ID (2026-12-10, supersedes D-006)
+- **Decision:** release builds keep `_up3N0AUTXmUr5u0F74umg`, which the Zoom console (Production tab, App credentials, "Public client ID") lists for Production. The Development public client ID is `Bx_BshuPT3u9Z5IQNZjSdQ`. `rLac8pwZSfaYeAnIH28uDw` is Production's confidential Client ID, which needs a secret.
+- **Evidence:** D-004 check 2026-12-10: `rLac…` + PKCE + HTTPS redirect → authorize OK, token exchange `400 invalid_client`; `_up3N…` + PKCE + HTTPS redirect → exchange OK with no secret, scope `plugin_sdk:read:connection_meta`, refresh token issued. Owner screenshots of both console tabs.
+- **Consequence:** Zoom's third review note is a misunderstanding (the reviewer compared against the confidential Client ID); the reply explains it. No client-ID code change.
+- **Approved by:** root, from console evidence.
