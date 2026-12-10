@@ -83,3 +83,10 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Decision:** after ZR merges, a separate task upgrades `rusqlite` 0.32 → 0.41+ (`libsqlite3-sys` ≥ 0.39, SQLite ≥ 3.54) to clear RUSTSEC-2026-0459 / Dependabot #17, then the reviewer zip is built.
 - **Why:** the advisory needs a crafted database + `-wal` pair, and the app opens only its own `data.db`, so real risk is low; but Zoom's security review looks at open Dependabot alerts, and the fix is a dependency bump.
 - **Approved by:** root (owner may object).
+
+## D-017: A plain second start focuses the running app (2026-12-10)
+- **Decision:** add the launcher-only link `org.attendflow.desktop:/focus` (contract v1.4). A start with no link argument first forwards it; if the running app answers 2xx, the launcher exits. Otherwise it starts the app as before.
+- **Why:** since D-011 a second `app` exits when it can't bind 47812, so starting the app while it runs did nothing visible (before ZR it opened a second window). Found in the live test, 2026-12-10.
+- **Rejected:** a named mutex or window search in the launcher (a second mechanism beside `/api/link`); letting the second `app` focus the first itself (it would need its own route to the running process anyway).
+- **Cost:** none on a cold start: the launcher's loopback connect turns off SYN retransmission, so a refused probe returns at once (unit test asserts three refusals in under 1 s).
+- **Approved by:** root.

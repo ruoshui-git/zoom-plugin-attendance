@@ -1,8 +1,9 @@
 # Contracts (frozen)
 
-**v1.3, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
+**v1.4, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
 `REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013; v1.3 adds `state` prefix
-matching and sign-out wording in §8, D-014/D-015). Change only through a root-approved amendment plus a decision in
+matching and sign-out wording in §8, D-014/D-015; v1.4 adds the `/focus` link for a plain
+second start in §2, §6 and §7, D-017). Change only through a root-approved amendment plus a decision in
 `DECISIONS.md`. Workers who find a gap stop and report a `CONTRACT ISSUE`.
 
 ## §1 Identifiers
@@ -21,23 +22,26 @@ and revoke send `client_id` in the form body and never an `Authorization` header
 `ATTENDFLOW_CLIENT_SECRET` path is removed (D-012).
 
 ## §2 App links
-Two links, single-slash form (RFC 8252 §7.1):
+Three links, single-slash form (RFC 8252 §7.1):
 - `org.attendflow.desktop:/oauth/callback?<params>`
 - `org.attendflow.desktop:/connect`
+- `org.attendflow.desktop:/focus` (v1.4, D-017): sent only by the launcher itself on a
+  plain start; the website never builds it.
 
 One parser in Rust (`zoom-auth::applink`), with shared fixtures, used by the app server, the
 CLI receiver and the launcher. The website builds links with the same rules. Rules:
 1. Input is at most 4096 bytes and contains no ASCII control characters or spaces; else `bad_link`.
 2. The scheme matches case-insensitively. The URL has no authority (`//`), userinfo, port
    or fragment; else `bad_link`.
-3. The path is exactly `/oauth/callback` or `/connect` (case-sensitive); else `bad_link`.
+3. The path is exactly `/oauth/callback`, `/connect` or `/focus` (case-sensitive); else
+   `bad_link`.
 4. The query is decoded once (`application/x-www-form-urlencoded`). Recognized keys:
    `code`, `state`, `error`, `error_description`. A recognized key appearing twice is
    `bad_link`. Unknown keys are ignored.
 5. `/oauth/callback` needs a non-empty `state` and exactly one of a non-empty `code` or a
    non-empty `error`; else `bad_link`. `error_description` is optional and is never shown
    raw (see §7).
-6. `/connect` ignores any query.
+6. `/connect` and `/focus` ignore any query.
 
 ## §3 Website callback page `/desktop/oauth/callback/`
 - A **standalone** HTML document built to `www/dist/desktop/oauth/callback/index.html`: it
@@ -101,7 +105,9 @@ a window itself:
    - 4xx with a §7 JSON error → the matching message, exit.
    - Connection refused (no owner) → `/connect`: start the app as usual with
      `attendflow-cli.exe app --link <link>` (link passed as one process argument);
-     `/oauth/callback`: message `no_pending_sign_in`.
+     `/focus`: start the app as usual with no link; `/oauth/callback`: message
+     `no_pending_sign_in`. The loopback connect disables SYN retransmission
+     (`SIO_TCP_INITIAL_RTO`) so refusal is reported at once, not after ~2 s.
    - Timeout, or a response that isn't a §7 JSON response (startup in progress, busy, or
      an unexpected listener) → message `unavailable`. Never start a second app.
 4. Messages (message box, English line then Chinese line):
@@ -112,6 +118,10 @@ a window itself:
    - `unavailable`: "AttendFlow Desktop didn't respond. Wait a moment and try again." /
      "出勤助手桌面版没有响应。请稍候再试。"
 - The launcher logs a link as its action only (never the query).
+- **Plain start (no link argument, v1.4):** the launcher forwards `/focus` exactly as in
+  step 2. 2xx → exit silently (the running app came to the front). Any other outcome →
+  start the app as usual with no link and no message; if another app owns the port, that
+  start exits by itself (§7 D-011).
 
 ## §7 Receivers: `POST /api/link`
 - **Who listens (D-011):** only a process that has bound `127.0.0.1:47812` itself. The
@@ -140,12 +150,14 @@ a window itself:
   - `state` matches + `error` → 200 (same body); the attempt ends with reason
     `sign_in_denied` and a fixed message (Zoom's `error_description` is not shown raw).
   - The window is focused in every 200 case.
+- **`/focus`** (v1.4) → 200 `{"ok":true,"action":"focus"}`. Restore and focus the window
+  through the event loop, like `/connect`, but never start or re-open a sign-in.
 - **Developer `auth login`** (web mode): before opening the browser it checks that
   `HKCU\Software\Classes\org.attendflow.desktop\shell\open\command` exists (else exits:
   "Run AttendFlowDesktop.exe once to register its link type, or use the loopback
   setting"), then binds `127.0.0.1:47812` (if taken: "AttendFlow Desktop is running: sign
   in from the app") and answers the same `POST /api/link` for `/oauth/callback` only (other
-  valid links → 400 `bad_link`). It honours `--timeout`.
+  valid links, `/connect` and `/focus`, → 400 `bad_link`). It honours `--timeout`.
 - **Alternate ports:** `serve --port <p>` with `p != 47812` refuses a web-mode sign-in
   before opening the browser (409 `{"error":"web_sign_in_needs_port_47812"}`), pointing
   to the desktop app, `auth login`, or the loopback setting.
