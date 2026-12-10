@@ -45,3 +45,14 @@ Every finding is recorded with its severity, its disposition and the change that
 | ZR5-02 | Important | No tests at the entry points (launch argument, `/api/link` focus, developer receiver) | Accepted | `ad7c475`: three tests, allowed + denied |
 | ZR5-03 | Nit | A listener sending 4xx headers then stalling delays a plain start by up to 5 s | Declined: needs an unexpected listener on 47812; the existing timeout bounds it | — |
 | ZR5-04 | Nit | Pre-existing: two simultaneous first starts can race the legacy-folder rename and show "could not start" | Deferred: one-time migration, needs two launches within milliseconds on the first run after upgrade | — |
+
+## Review ZR6: ZR.4 fixes (`485021a..19ce997`) + rusqlite 0.44 (`b054811`)
+
+**Reviewer:** codex_ws5 / gpt-6.2-sol, task `aa3907f7`, 2026-12-10, at `f5fe03c`. Gates: 206 pass / 2 ignored. SQLite 3.55 opened 3.46-created databases unchanged (dump identical, WAL preserved). ZR1 verdicts: 02 partly, 03 fixed, 04 fixed, 05 fixed, 06 partly.
+
+| ID | Sev | Finding (short) | Disposition | Resolution |
+|---|---|---|---|---|
+| ZR6-01 | Important | A failed browser reopen ends the waiting attempt, so the first Zoom tab gets `no_pending_sign_in`; a late first-launch failure can cancel after a reopen succeeded | Accepted (completes ZR1-02) | `85f8832`: reopen failure keeps the attempt; first-launch failure ends it only if no reopen showed the page; 2 tests |
+| ZR6-02 | Nit | A failed first web launch leaves the timeout thread sleeping until the 5-min deadline | Deferred: bounded, needs repeated ShellExecute failures | — |
+| ZR6-03 | Pre-existing | Developer `auth login`: a callback accepted just before the CLI deadline can get 200 while the CLI exits | Deferred: developer-only command, millisecond window; retry works | — |
+| ZR6-04 | Pre-existing | Hidden loopback receiver accepts an HTTP/1.1 head with missing/duplicate `Host` (completes ZR1-06) | Deferred: loopback is a hidden developer setting bound to 127.0.0.1; a local process could already read the code | — |
