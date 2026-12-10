@@ -78,3 +78,8 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Decision:** keep the best-effort revoke, but word the UI, docs and test plan as "signs out on this computer"; full removal is Zoom Marketplace > Manage > Added Apps (contract §8).
 - **Evidence:** D-004 runs 3–4: `/oauth/revoke` with `token` + `client_id` → `400 invalid_client` ("Invalid client_id or client_secret").
 - **Approved by:** root (owner may object).
+
+## D-016: Upgrade rusqlite before the reviewer build (2026-12-10)
+- **Decision:** after ZR merges, a separate task upgrades `rusqlite` 0.32 → 0.41+ (`libsqlite3-sys` ≥ 0.39, SQLite ≥ 3.54) to clear RUSTSEC-2026-0459 / Dependabot #17, then the reviewer zip is built.
+- **Why:** the advisory needs a crafted database + `-wal` pair, and the app opens only its own `data.db`, so real risk is low; but Zoom's security review looks at open Dependabot alerts, and the fix is a dependency bump.
+- **Approved by:** root (owner may object).
