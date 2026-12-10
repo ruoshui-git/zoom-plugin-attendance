@@ -28,5 +28,5 @@ Remaining: ZR-9 resubmission (owner) after the reviewer zip is published.
 
 ## Next
 1. Done 2026-12-10: reviewer zip from `9b93de8` published with `scripts/publish-download.ps1 -SkipBuild` (zoom-tracker deploy run 48642456809).
-2. Update the owner's untracked `docs/publishing/review/*` (security policy, data retention, SAST/DAST test names, SSDLC, architecture diagram); owner re-exports PDFs.
+2. Done 2026-12-10 (ZR.7): owner's untracked `docs/publishing/review/*` updated; GitHub shows 0 open CodeQL / Dependabot / secret-scanning alerts. Owner re-exports PDFs (`export-pdfs.ps1`) and re-uploads the diagram PNG.
 3. Owner resubmits (ZR-9). Then remove the `zr-verify` worktree (branch `t3/zr-focus`, merged) once the owner's app runs from the published build.
