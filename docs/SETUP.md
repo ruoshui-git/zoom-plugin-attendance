@@ -52,11 +52,26 @@ Package layout (7.2.0.3001): `arm64/ x64/ x86/` each with `export_h/ lib/ bin/`
 
 - App type: General app, user-managed.
 - Scope: `plugin_sdk:read:connection_meta`.
-- Redirect URL **and** OAuth allow list: `http://127.0.0.1:47811/callback`
-  (must match `redirect_uri` in `%APPDATA%\AttendFlowDesktop\config.toml` exactly).
-- **Use Public Client OAuth** enabled (App Credentials). Use the **public client ID** (not the confidential Client ID) in `config init --client-id`; loopback redirects are only delivered to the public client. Zoom ignores the port of loopback redirects for public clients, so each login binds a fresh ephemeral port (with the confidential Client ID the port is checked and sign-in fails with "Invalid redirect ... (4,700)"). Put `http://127.0.0.1:47811/callback` in the **PKCE OAuth Redirect URL** field. The plain "OAuth redirect URL" field rejects loopback; the app never uses it, but on the Production tab it is required: enter `https://www.attendflow.org/desktop` (also add it to the allow list). No client secret is needed. If the app can't be a public
-  client, `ATTENDFLOW_CLIENT_SECRET` can be set **in the shell for local dev only**
-  (never stored or committed); the token request then uses HTTP Basic auth.
+- **Use Public Client OAuth** enabled (App Credentials). Use the tab's **Public client ID**,
+  not its confidential "Client ID" (that one needs a secret and fails with `invalid_client`).
+  AttendFlow Desktop's IDs: Production `_up3N0AUTXmUr5u0F74umg` (built into release
+  builds), Development `Bx_BshuPT3u9Z5IQNZjSdQ`. There is no client secret anywhere.
+- OAuth redirect URL, PKCE OAuth Redirect URL and the OAuth allow list:
+  `https://www.attendflow.org/desktop/oauth/callback/` (the default `redirect_uri`). Zoom
+  sends the code there; the page passes it to the app through the
+  `org.attendflow.desktop:` link, which the launcher registers for your Windows user the first
+  time `AttendFlowDesktop.exe` starts. Zoom returns only the first 5 characters of `state`;
+  the app matches that prefix.
+- `auth login` (CLI) uses the same page: it needs the link registered (start
+  `AttendFlowDesktop.exe` once) and the app closed, because it receives the link on
+  `127.0.0.1:47812`.
+- **Hidden loopback setting** (development, or if the website is down): set
+  `loopback_redirect_uri = "http://127.0.0.1:47811/callback"` in
+  `%APPDATA%\AttendFlowDesktop\config.toml` (or `ATTENDFLOW_LOOPBACK_REDIRECT_URI`, or
+  `config init --loopback-redirect <url>`). Sign-in then listens on a fresh loopback port.
+  It works only with a client ID whose allow list contains that loopback URL: use a separate
+  private development app, never the published one (Zoom rejects apps that list loopback).
+  `config show` prints the client ID in effect, where it came from, and the mode.
 
 ## Building the official sample
 

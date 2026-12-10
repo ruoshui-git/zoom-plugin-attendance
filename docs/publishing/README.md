@@ -19,8 +19,8 @@ Companion documents:
 
 | Item | Status |
 |---|---|
-| In-app sign-in/sign-out (revokes at Zoom), status banner, removal detection | done (`release-prep`) |
-| Production public client ID `_up3N0AUTXmUr5u0F74umg` built in by default | done (`scripts\package.ps1`) |
+| In-app sign-in/sign-out, status banner, removal detection | done; sign-out can't revoke at Zoom (public clients are rejected), so it links to Added Apps (ZR, D-015) |
+| Production **public** client ID `_up3N0AUTXmUr5u0F74umg` built in by default | done (`scripts\package.ps1`); verified 2026-12-10 against the Production tab (the confidential Client ID `rLac…` needs a secret) |
 | Launcher, icon, single instance, local-server hardening, zip + MSIX packaging | done |
 | Website `/desktop`, privacy `#desktop`, terms, support links; docs install/use/remove | done and deployed (2026-11-18) |
 | Website + docs: both versions explained, Desktop docs section (en/zh), privacy lists camera/mic, reactions and proof screenshots | on zoom-tracker `main` (2026-11-28), **not deployed yet**: deploys automatically once the CI setup below is finished |
@@ -29,20 +29,20 @@ Companion documents:
 | Zoom account compliance (credit card / developer form) | done (owner, for AttendFlow) |
 | Microsoft Store developer account + identity verification | done (owner) |
 | Support hours/SLA | same wording as AttendFlow's support page (accepted in AttendFlow's review) |
-| Loopback redirect allowed for public clients | confirmed in Zoom's PKCE docs; no hosted redirect page needed |
+| Redirect | **changed 2026-12-10** (first review denied loopback): HTTPS callback page `/desktop/oauth/callback/` + `org.attendflow.desktop:` link; landing page `/desktop/connect/`. Milestone ZR in `docs/project/` |
 | Zoom SDK license | confirmed: see step 5 |
 | Public repo + GitHub security scans | done: https://github.com/ruoshui-git/zoom-plugin-attendance (history scrubbed: meeting ID replaced, author email = GitHub noreply); CodeQL default setup, Dependabot alerts + security PRs, secret scanning + push protection. CodeQL scans `main`: merge `release-prep` so the submitted code is scanned |
 | Technical Design form: tech stack text, architecture diagram, SSDLC/SAST evidence, policy PDFs | done: `zoom-marketplace.md` "Technical Design form fields", files in `review/` |
 | CodeQL alerts | 4 reported, all triaged and dismissed with reasons (2026-11-19); 0 open |
-| Production sign-in end to end | **not verified yet**: sign-in uses a fresh loopback port again (the earlier "Invalid redirect" came from the confidential Client ID) |
+| Production sign-in end to end | token exchange verified by hand 2026-12-10 (public ID, HTTPS redirect, no secret); full app flow: after ZR is merged and the pages are deployed |
 | SDK connection inside MSIX | **not verified yet** (owner test, step 2) |
 
 ## Your steps
 
 ### Step 1: production credentials (Marketplace > AttendFlow Desktop > Production)
-- [x] *Use Public Client OAuth*: on. Justification text: `zoom-marketplace.md` section 1.
-- [x] PKCE OAuth Redirect URL and OAuth allow list: `http://127.0.0.1:47811/callback`.
-- [ ] OAuth redirect URL (required, unused): `https://www.attendflow.org/desktop`, also in the allow list. Save the Production tab.
+- [x] *Use Public Client OAuth*: on. Justification text: `zoom-marketplace.md` section 1 (updated 2026-12-10).
+- [x] OAuth redirect URL, PKCE OAuth Redirect URL and the only allow-list entry, on **both** tabs: `https://www.attendflow.org/desktop/oauth/callback/` (2026-12-10; loopback removed).
+- [x] Add the app: **From your site**, Direct Landing URL `https://www.attendflow.org/desktop/connect/`.
 - [x] Scope `plugin_sdk:read:connection_meta`; Features > Access > Plugin SDK enabled.
 
 ### Step 2: build and test the production package yourself
@@ -53,7 +53,8 @@ Companion documents:
    **overrides** the built-in ID (`dist\AttendFlowDesktop\attendflow-cli.exe config show`
    prints the ID in effect). Rename it back afterwards for development.
 2. Make sure Zoom Workplace is running and signed in with your account.
-3. Zip build: run `dist\AttendFlowDesktop\AttendFlowDesktop.exe`, Sign in with Zoom, join a
+3. Zip build: run `dist\AttendFlowDesktop\AttendFlowDesktop.exe` (the first start registers the
+   `org.attendflow.desktop:` link for your Windows user), Sign in with Zoom, join a
    test meeting (a guest from the web client), check Live and Records, then Settings >
    Sign out of Zoom.
 4. MSIX build: `Add-AppxPackage -Register .\dist\msix-layout\AppxManifest.xml`, start
