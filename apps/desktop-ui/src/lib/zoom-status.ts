@@ -33,7 +33,8 @@ export function zoomBanner(s: ZoomStatus | null, t: T): ZoomBanner | null {
     case 'signed_out': {
       if (s.reason === 'session_expired') return { tone: 'warn', title: t('Zoom 登录已过期', 'Your Zoom sign-in has expired'), body: t('请重新登录以继续记录考勤。', 'Sign in again to keep capturing attendance.') + sp + sameAccount, action: 'sign_in' };
       if (s.reason === 'sign_in_denied') return { tone: 'warn', title: t('登录已取消', 'Sign-in was cancelled'), body: t('需要在浏览器中允许访问，出勤助手桌面版才能读取会议参与者。', 'AttendFlow Desktop needs your permission in the browser to read meeting participants.'), action: 'sign_in' };
-      if (s.reason === 'sign_in_timeout' || s.reason === 'sign_in_failed') return { tone: 'warn', title: t('登录未完成', 'Sign-in did not finish'), body: t('请重试。', 'Please try again.') + sp + sameAccount, action: 'sign_in', detail: s.detail };
+      if (s.reason === 'sign_in_timeout') return { tone: 'warn', title: t('登录超时', 'Sign-in timed out'), body: t('请重试。', 'Please try again.') + sp + sameAccount, action: 'sign_in' };
+      if (s.reason === 'sign_in_failed') return { tone: 'warn', title: t('登录未完成', 'Sign-in did not finish'), body: t('请重试。', 'Please try again.') + sp + sameAccount, action: 'sign_in' };
       return { tone: 'info', title: t('使用 Zoom 登录', 'Sign in with Zoom'), body: t('登录后，出勤助手桌面版会在你参加会议时自动记录考勤。', 'After you sign in, AttendFlow Desktop records attendance automatically whenever you are in a meeting.') + sp + sameAccount, action: 'sign_in' };
     }
     case 'signing_in':

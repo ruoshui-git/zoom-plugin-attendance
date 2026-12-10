@@ -31,13 +31,16 @@ use zoom_bridge::{Event, Participant, Session};
 
 use crate::config::Config;
 use crate::connection::{classify_start_error, ZoomLink, ZoomState, ZoomStatus};
-use crate::{open_browser, start_session};
+use crate::{open_browser, start_session_with_tokens};
 use crate::window_state::{self, Mode, Rect, WindowState};
 use anyhow::Context;
 use std::sync::OnceLock;
+use zoom_auth::applink::{AppLink, RECEIVER_PORT};
+use zoom_auth::attempt::{Accepted, Generation, RECEIVE_TIMEOUT};
+use zoom_auth::{AuthError, TokenSet, TokenStore};
 
 #[derive(Clone, Debug)]
-enum AppEvent { Title(String), Window { mode: Option<Mode>, pinned: Option<bool> } }
+enum AppEvent { Title(String), Focus, Window { mode: Option<Mode>, pinned: Option<bool> } }
 static WINDOW: OnceLock<Mutex<Option<(tao::event_loop::EventLoopProxy<AppEvent>, WindowState)>>> = OnceLock::new();
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -731,6 +734,29 @@ pub fn run(
     allowed: Vec<String>,
     fake: bool,
 ) -> anyhow::Result<()> {
+    let listener = bind_server(port)?;
+    run_bound(listener, ui, open, allowed, fake, None)
+}
+
+fn bind_server(port: u16) -> anyhow::Result<std::net::TcpListener> {
+    crate::link::bind_exclusive(port)
+        .with_context(|| format!("could not bind port {port} (is AttendFlow Desktop already running?)"))
+}
+
+struct NativeStartup {
+    ready: mpsc::SyncSender<App>,
+    window_started: tokio::sync::oneshot::Receiver<()>,
+}
+
+fn run_bound(
+    listener: std::net::TcpListener,
+    ui: Option<PathBuf>,
+    open: bool,
+    allowed: Vec<String>,
+    fake: bool,
+    native: Option<NativeStartup>,
+) -> anyhow::Result<()> {
+    let port = listener.local_addr()?.port();
     let ui = ui.or_else(|| {
         std::env::current_exe()
             .ok()
@@ -738,6 +764,7 @@ pub fn run(
     });
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
+        let listener = tokio::net::TcpListener::from_std(listener)?;
         let (tx, _) = broadcast::channel(1024);
         let data_dir = if fake {
             std::env::temp_dir().join(format!("attendflow-fake-{}", std::process::id()))
@@ -799,11 +826,10 @@ pub fn run(
         if fake {
             seed_fake_meeting(&app);
         }
-        // Bind first: if another instance already owns the port this process must not
-        // start a second SDK session (one Plugin SDK client per Zoom Workplace).
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .with_context(|| format!("port {port} is in use (is AttendFlow Desktop already running?)"))?;
+        if let Some(NativeStartup { ready, window_started }) = native {
+            ready.send(app.clone()).map_err(|_| anyhow::anyhow!("window startup cancelled"))?;
+            window_started.await.context("window startup cancelled")?;
+        }
         let worker = app.clone();
         let stop = app.shutdown.clone();
         let worker_task = if fake {
@@ -870,6 +896,8 @@ pub fn run(
             )
             .fallback(get(root))
             .layer(axum::middleware::from_fn_with_state(app.clone(), host_guard))
+            // App links have their own narrower Host/Origin rules and status codes.
+            .merge(link_routes())
             .with_state(app);
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -885,9 +913,9 @@ pub fn run(
     Ok(())
 }
 
-pub fn app() -> anyhow::Result<()> {
+pub fn app(connect: bool) -> anyhow::Result<()> {
     use tao::{
-        event::{Event, WindowEvent},
+        event::{Event, StartCause, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder},
         window::WindowBuilder,
     };
@@ -896,18 +924,18 @@ pub fn app() -> anyhow::Result<()> {
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .join("ui");
-    let url = "http://127.0.0.1:47812/".to_owned();
+    let listener = bind_server(RECEIVER_PORT)?;
+    let url = format!("http://127.0.0.1:{RECEIVER_PORT}/");
+    let (ready, server_ready) = mpsc::sync_channel(1);
+    let (window_started, window_ready) = tokio::sync::oneshot::channel();
+    let native = NativeStartup { ready, window_started: window_ready };
     std::thread::spawn(move || {
-        if let Err(e) = run(47812, Some(ui), false, vec![], false) {
+        if let Err(e) = run_bound(listener, Some(ui), false, vec![], false, Some(native)) {
             log::error!("app server stopped: {e:#}");
         }
     });
-    for _ in 0..100 {
-        if std::net::TcpStream::connect("127.0.0.1:47812").is_ok() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let app = server_ready.recv().context("app server failed during startup")?;
+    let mut window_started = Some(window_started);
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let title_proxy = event_loop.create_proxy();
     let mut state = window_state::load(window_state_path());
@@ -994,6 +1022,18 @@ pub fn app() -> anyhow::Result<()> {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
+            Event::NewEvents(StartCause::Init) => {
+                if let Some(started) = window_started.take() {
+                    let _ = started.send(());
+                    if connect {
+                        connect_link(app.clone());
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::Focus) => {
+                window.set_minimized(false);
+                window.set_focus();
+            }
             Event::UserEvent(AppEvent::Title(title)) => window.set_title(&title),
             Event::UserEvent(AppEvent::Window { mode, pinned }) => {
                 if let Some(m) = mode {
@@ -1164,15 +1204,86 @@ fn request_self_role(a: &App) {
         let _ = session.user_role(MeetingInstance::Default, id);
     }
 }
+
+fn sdk_tokens(
+    a: &App,
+    revision: u64,
+    store: &TokenStore,
+    client_id: &str,
+    force: bool,
+    refresh: impl FnOnce(&str, &zoom_auth::Secret) -> Result<TokenSet, AuthError>,
+) -> Result<TokenSet, AuthError> {
+    let tokens = {
+        let auth = a.link.auth.lock().unwrap();
+        if !auth.sdk_current(revision) {
+            return Err(AuthError::NotSignedIn);
+        }
+        store.load()?.ok_or(AuthError::NotSignedIn)?
+    };
+    if tokens.client_id != client_id {
+        return Err(AuthError::Config(format!(
+            "stored tokens belong to client_id {}, configured {client_id}; run `auth login`", tokens.client_id,
+        )));
+    }
+    if !force && !tokens.is_expired(Duration::from_secs(120)) {
+        return Ok(tokens);
+    }
+    let refresh_token = tokens.refresh_token.as_ref().ok_or(AuthError::NotSignedIn)?;
+    let fresh = refresh(client_id, refresh_token).map_err(|error| match error {
+        AuthError::TokenEndpoint { status, .. } => AuthError::TokenEndpoint {
+            status,
+            detail: "Zoom token refresh failed".into(),
+        },
+        AuthError::Http(_) => AuthError::Http("Zoom token refresh failed".into()),
+        other => other,
+    })?;
+    let auth = a.link.auth.lock().unwrap();
+    if !auth.sdk_current(revision) {
+        return Err(AuthError::NotSignedIn);
+    }
+    store.save(&fresh)?;
+    Ok(fresh)
+}
+
+fn set_sdk_zoom(a: &App, revision: u64, status: ZoomStatus) {
+    let auth = a.link.auth.lock().unwrap();
+    if auth.sdk_current(revision) {
+        set_zoom(a, status);
+    }
+}
+
 fn sdk_loop(a: App) {
     while !a.shutdown.load(Ordering::SeqCst) {
-        a.link.sign_out.store(false, Ordering::SeqCst);
+        let revision = {
+            let auth = a.link.auth.lock().unwrap();
+            if auth.sdk_current(auth.revision) {
+                a.link.sign_out.store(false, Ordering::SeqCst);
+                Some(auth.revision)
+            } else {
+                None
+            }
+        };
+        let Some(revision) = revision else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let mut sdk_client_id = String::new();
         let mut pause_secs = 5;
-        match start_session() {
+        match start_session_with_tokens(|store, client_id| {
+            sdk_client_id = client_id.into();
+            sdk_tokens(&a, revision, store, client_id, false, zoom_auth::token::refresh)
+        }) {
             Ok((session, rx)) => {
+                let auth = a.link.auth.lock().unwrap();
+                if !auth.sdk_current(revision) {
+                    drop(auth);
+                    let _ = session.shutdown();
+                    continue;
+                }
                 set_zoom(&a, ZoomStatus::new(ZoomState::Connecting, ""));
                 let rx = ChannelEventSource(rx);
                 *a.session.lock().unwrap() = Some(session);
+                drop(auth);
                 let until = std::time::Instant::now() + Duration::from_secs(30);
                 let (mut auth, mut ipc, mut retry) = (false, false, false);
                 while std::time::Instant::now() < until
@@ -1200,7 +1311,7 @@ fn sdk_loop(a: App) {
                                     let grant_gone = reason == "auth_failed"
                                         && matches!(
                                             zoom_auth::TokenStore::open_default()
-                                                .and_then(|s| zoom_auth::refresh_now(&s)),
+                                                .and_then(|s| sdk_tokens(&a, revision, &s, &sdk_client_id, true, zoom_auth::token::refresh)),
                                             Err(zoom_auth::AuthError::NotSignedIn)
                                                 | Err(zoom_auth::AuthError::TokenEndpoint {
                                                     status: 400..=499,
@@ -1208,21 +1319,22 @@ fn sdk_loop(a: App) {
                                                 })
                                         );
                                     if grant_gone {
-                                        if let Ok(store) = zoom_auth::TokenStore::open_default() {
-                                            let _ = store.clear();
+                                        let auth = a.link.auth.lock().unwrap();
+                                        if auth.sdk_current(revision) {
+                                            if let Ok(store) = TokenStore::open_default() {
+                                                let _ = store.clear();
+                                            }
+                                            set_zoom(
+                                                &a,
+                                                ZoomStatus::new(ZoomState::SignedOut, status::auth_result_name(*code))
+                                                    .with_reason("session_expired"),
+                                            );
                                         }
-                                        set_zoom(
-                                            &a,
-                                            ZoomStatus::new(
-                                                ZoomState::SignedOut,
-                                                status::auth_result_name(*code),
-                                            )
-                                            .with_reason("session_expired"),
-                                        );
                                         pause_secs = 2;
                                     } else {
-                                        set_zoom(
+                                        set_sdk_zoom(
                                             &a,
+                                            revision,
                                             ZoomStatus::new(
                                                 ZoomState::Error,
                                                 status::auth_result_name(*code),
@@ -1238,8 +1350,9 @@ fn sdk_loop(a: App) {
                                     retry = true;
                                     // CONNECT_TIMEOUT is also what Zoom Workplace answers when it is
                                     // signed out or signed in as a different user than the token's.
-                                    set_zoom(
+                                    set_sdk_zoom(
                                         &a,
+                                        revision,
                                         ZoomStatus::new(
                                             ZoomState::Error,
                                             status::ipc_status_name(*code),
@@ -1263,13 +1376,14 @@ fn sdk_loop(a: App) {
                     } else {
                         ZoomStatus::new(ZoomState::ZoomNotRunning, "")
                     };
-                    set_zoom(&a, st);
+                    set_sdk_zoom(&a, revision, st);
                 }
                 if auth && ipc && !retry && !a.link.sign_out.load(Ordering::SeqCst) {
-                    set_zoom(&a, ZoomStatus::new(ZoomState::Connected, ""));
+                    set_sdk_zoom(&a, revision, ZoomStatus::new(ZoomState::Connected, ""));
                     // The SDK toolkits remain null just after IPC connect; let the SYNC_ALL/status burst arrive first.
                     let burst = std::time::Instant::now() + Duration::from_secs(5);
-                    while std::time::Instant::now() < burst && !a.shutdown.load(Ordering::SeqCst) {
+                    while std::time::Instant::now() < burst && !a.shutdown.load(Ordering::SeqCst)
+                        && !a.link.sign_out.load(Ordering::SeqCst) {
                         if let Ok(e) = rx.recv_event(Duration::from_millis(100)) {
                             let data = if matches!(e,Event::MeetingStatus{code,..} if code==status::MEETING_STATUS_INMEETING)
                             {
@@ -1354,8 +1468,9 @@ fn sdk_loop(a: App) {
                                 if role_may_change { request_self_role(&a); }
                                 if all_hands_lowered { refresh_hand_flags(&a); }
                                 if lost {
-                                    set_zoom(
+                                    set_sdk_zoom(
                                         &a,
+                                        revision,
                                         ZoomStatus::new(
                                             ZoomState::Connecting,
                                             "connection to Zoom Workplace lost",
@@ -1380,18 +1495,22 @@ fn sdk_loop(a: App) {
                 // Logged at info level by set_zoom when the status changes; retries repeat every few seconds.
                 log::debug!("serve session unavailable: {e:#}");
                 let (st, clear_tokens) = classify_start_error(&e);
-                if clear_tokens {
-                    if let Ok(store) = zoom_auth::TokenStore::open_default() {
-                        let _ = store.clear();
+                let auth = a.link.auth.lock().unwrap();
+                if auth.sdk_current(revision) {
+                    if clear_tokens {
+                        if let Ok(store) = TokenStore::open_default() {
+                            let _ = store.clear();
+                        }
                     }
-                }
-                let signing_in = a.link.login_pending.load(Ordering::SeqCst) > 0;
-                if !(st.state == ZoomState::SignedOut && signing_in) {
                     if st.state == ZoomState::Error {
                         pause_secs = 15;
                     }
-                    set_zoom(&a, st);
+                    let reason = a.link.status.lock().unwrap().reason;
+                    if !reason.starts_with("sign_in_") {
+                        set_zoom(&a, st);
+                    }
                 }
+                drop(auth);
                 let event = Event::IpcStatus {
                     code: 1,
                     message: e.to_string(),
@@ -1543,93 +1662,185 @@ mod window_route_tests {
     }
 }
 
-/// Starts the browser sign-in (PKCE, loopback on an ephemeral port) and returns at
-/// once; progress arrives as `zoom_status` messages. One sign-in waits for its
-/// redirect at a time: clicking again while it is pending reopens the same
-/// authorize URL.
+fn focus_window() {
+    if let Some((proxy, _)) = WINDOW.get_or_init(|| Mutex::new(None)).lock().unwrap().as_ref() {
+        let _ = proxy.send_event(AppEvent::Focus);
+    }
+}
+
+fn connect_link(a: App) {
+    focus_window();
+    std::thread::spawn(move || sign_in(&a, true));
+}
+
+fn link_routes() -> Router<App> {
+    Router::new().route("/api/link", post(api_link))
+}
+
+async fn api_link(State(a): State<App>, request: axum::extract::Request) -> Response {
+    match crate::link::read_link(request, a.port).await {
+        Ok(AppLink::Connect) => {
+            connect_link(a);
+            crate::link::success("connect")
+        }
+        Ok(AppLink::OAuthCallback(callback)) => {
+            let accepted = {
+                let mut auth = a.link.auth.lock().unwrap();
+                auth.attempts.accept_web(callback).map(|accepted| handle_callback(&a, accepted))
+            };
+            match accepted {
+                Ok(()) => {
+                    focus_window();
+                    crate::link::success("oauth_callback")
+                }
+                Err(error) => crate::link::rejected(error),
+            }
+        }
+        Err(status) => crate::link::read_error(status),
+    }
+}
+
 async fn api_zoom_sign_in(State(a): State<App>, headers: HeaderMap) -> Response {
     if let Some(r) = strict_origin(&a, &headers) {
         return r;
     }
-    let cfg = match Config::load() {
-        Ok(c) if !c.client_id.is_empty() => c,
-        Ok(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({"error":"not_configured"})),
-            )
-                .into_response()
+    match tokio::task::spawn_blocking(move || sign_in(&a, false)).await {
+        Ok(response) => response,
+        Err(error) => api_error(error),
+    }
+}
+
+fn sign_in(a: &App, only_if_signed_out: bool) -> Response {
+    start_sign_in(
+        a,
+        Config::load,
+        |cfg| only_if_signed_out && signed_in(cfg),
+        open_browser,
+    )
+}
+
+fn signed_in(cfg: &Config) -> bool {
+    TokenStore::open_default().and_then(|store| store.load()).is_ok_and(|tokens| {
+        tokens.is_some_and(|tokens| tokens.client_id == cfg.client_id
+            && (!tokens.is_expired(Duration::ZERO) || tokens.refresh_token.is_some()))
+    })
+}
+
+fn start_sign_in(
+    a: &App,
+    load: impl FnOnce() -> anyhow::Result<Config>,
+    already_signed_in: impl FnOnce(&Config) -> bool,
+    open: impl FnOnce(&str) -> Result<(), AuthError>,
+) -> Response {
+    let mut auth = a.link.auth.lock().unwrap();
+    if auth.signing_out {
+        return (StatusCode::CONFLICT, Json(json!({"error":"signing_out"}))).into_response();
+    }
+    if let Some(url) = auth.attempts.waiting_url() {
+        if let Err(error) = open(url.expose()) {
+            log::warn!("{error}");
         }
+        return (StatusCode::ACCEPTED, Json(json!({"started":true,"reopened":true}))).into_response();
+    }
+    if auth.attempts.is_active() {
+        return (StatusCode::ACCEPTED, Json(json!({"started":false}))).into_response();
+    }
+    let cfg = match load() {
+        Ok(cfg) => cfg,
         Err(e) => return api_error(e),
     };
-    let pending = {
-        let mut url = a.link.login_url.lock().unwrap();
-        if let Some(u) = url.as_ref() {
-            let _ = open_browser(u);
-            set_zoom(&a, ZoomStatus::new(ZoomState::SigningIn, ""));
-            return (
-                StatusCode::ACCEPTED,
-                Json(json!({"started":true,"reopened":true})),
-            )
-                .into_response();
-        }
-        match zoom_auth::begin_login(&cfg.oauth()) {
-            Ok(p) => {
-                *url = Some(p.authorize_url().to_owned());
-                p
-            }
-            Err(e) => {
-                log::warn!("sign-in could not start: {e}");
-                set_zoom(
-                    &a,
-                    ZoomStatus::new(ZoomState::SignedOut, e.to_string())
-                        .with_reason("sign_in_failed"),
-                );
-                return (StatusCode::CONFLICT, Json(json!({"error":e.to_string()})))
-                    .into_response();
-            }
+    if cfg.mode() == zoom_auth::attempt::Mode::Web && a.port != RECEIVER_PORT {
+        return (StatusCode::CONFLICT, Json(json!({"error":"web_sign_in_needs_port_47812"}))).into_response();
+    }
+    if cfg.client_id.is_empty() {
+        return (StatusCode::CONFLICT, Json(json!({"error":"not_configured"}))).into_response();
+    }
+    if already_signed_in(&cfg) {
+        return (StatusCode::ACCEPTED, Json(json!({"started":false}))).into_response();
+    }
+    let started = match auth.attempts.begin(&cfg.oauth(), cfg.mode(), RECEIVE_TIMEOUT) {
+        Ok(Some(started)) => started,
+        Ok(None) => return (StatusCode::ACCEPTED, Json(json!({"started":false}))).into_response(),
+        Err(error) => {
+            sign_in_failed(a, &error);
+            return (StatusCode::CONFLICT, Json(json!({"error":"sign_in_failed"}))).into_response();
         }
     };
-    a.link.login_pending.fetch_add(1, Ordering::SeqCst);
-    set_zoom(&a, ZoomStatus::new(ZoomState::SigningIn, ""));
-    log::info!(
-        "opening browser for Zoom authorization (client_id={}, redirect {})",
-        cfg.client_id,
-        pending.redirect_uri()
-    );
-    if let Err(e) = open_browser(pending.authorize_url()) {
-        log::warn!("{e}");
+    auth.revision += 1;
+    a.link.sign_out.store(true, Ordering::SeqCst);
+    set_zoom(a, ZoomStatus::new(ZoomState::SigningIn, ""));
+    if let Err(error) = open(started.authorize_url.expose()) {
+        auth.attempts.fail_waiting(started.generation);
+        sign_in_failed(a, &error);
+        return (StatusCode::CONFLICT, Json(json!({"error":"sign_in_failed"}))).into_response();
     }
+    let a = a.clone();
     std::thread::spawn(move || {
-        let result = zoom_auth::TokenStore::open_default()
-            .and_then(|store| pending.finish(&store, Duration::from_secs(300)));
-        *a.link.login_url.lock().unwrap() = None;
-        a.link.login_pending.fetch_sub(1, Ordering::SeqCst);
-        match result {
-            Ok(t) if !t.has_scope(zoom_auth::PLUGIN_SDK_SCOPE) => set_zoom(
-                &a,
-                ZoomStatus::new(ZoomState::Error, format!("granted scopes: {}", t.scope))
-                    .with_reason("missing_scope"),
-            ),
-            Ok(_) => {
-                set_zoom(&a, ZoomStatus::new(ZoomState::Connecting, ""));
-                a.link.wake.store(true, Ordering::SeqCst);
+        if let Some(loopback) = started.loopback {
+            match loopback.wait() {
+                Ok(outcome) => {
+                    let mut auth = a.link.auth.lock().unwrap();
+                    if let Ok(accepted) = auth.attempts.accept_loopback(started.generation, outcome) {
+                        handle_callback(&a, accepted);
+                        focus_window();
+                        return;
+                    }
+                }
+                Err(error) => {
+                    fail_waiting(&a, started.generation, &error);
+                    return;
+                }
             }
-            Err(e) => {
-                log::warn!("sign-in failed: {e}");
-                let reason = match e {
-                    zoom_auth::AuthError::Denied(_) => "sign_in_denied",
-                    zoom_auth::AuthError::Loopback(_) => "sign_in_timeout",
-                    _ => "sign_in_failed",
-                };
-                set_zoom(
-                    &a,
-                    ZoomStatus::new(ZoomState::SignedOut, e.to_string()).with_reason(reason),
-                );
-            }
+        } else {
+            std::thread::sleep(started.deadline.saturating_duration_since(std::time::Instant::now()));
         }
+        fail_waiting(&a, started.generation, &AuthError::SignInTimeout);
     });
     (StatusCode::ACCEPTED, Json(json!({"started":true}))).into_response()
+}
+
+fn fail_waiting(a: &App, generation: Generation, error: &AuthError) {
+    let mut auth = a.link.auth.lock().unwrap();
+    if auth.attempts.fail_waiting(generation) {
+        sign_in_failed(a, error);
+    }
+}
+
+fn sign_in_failed(a: &App, error: &AuthError) {
+    let (reason, detail) = match error {
+        AuthError::Denied(_) => ("sign_in_denied", "Zoom sign-in was denied."),
+        AuthError::SignInTimeout => ("sign_in_timeout", "Timed out waiting for Zoom sign-in."),
+        _ => ("sign_in_failed", "Zoom sign-in failed."),
+    };
+    set_zoom(a, ZoomStatus::new(ZoomState::SignedOut, detail).with_reason(reason));
+}
+
+// The caller holds the auth lock through this transition and its UI update.
+fn handle_callback(a: &App, accepted: Accepted) {
+    match accepted {
+        Accepted::Denied => sign_in_failed(a, &crate::link::denied()),
+        Accepted::Exchange(exchange) => {
+            let a = a.clone();
+            std::thread::spawn(move || {
+                let generation = exchange.generation;
+                let result = exchange.run();
+                let mut auth = a.link.auth.lock().unwrap();
+                match auth.attempts.finish_exchange(generation, result, |tokens| {
+                    TokenStore::open_default()?.save(tokens)
+                }) {
+                    Some(Ok(tokens)) if !tokens.has_scope(zoom_auth::PLUGIN_SDK_SCOPE) => set_zoom(
+                        &a, ZoomStatus::new(ZoomState::Error, "").with_reason("missing_scope"),
+                    ),
+                    Some(Ok(_)) => {
+                        set_zoom(&a, ZoomStatus::new(ZoomState::Connecting, ""));
+                        a.link.wake.store(true, Ordering::SeqCst);
+                    }
+                    Some(Err(error)) => sign_in_failed(&a, &error),
+                    None => {}
+                }
+            });
+        }
+    }
 }
 
 /// Revokes the grant at Zoom (removing the app from the user's Zoom "Added apps"),
@@ -1638,18 +1849,42 @@ async fn api_zoom_sign_out(State(a): State<App>, headers: HeaderMap) -> Response
     if let Some(r) = strict_origin(&a, &headers) {
         return r;
     }
-    a.link.sign_out.store(true, Ordering::SeqCst);
-    let res = tokio::task::spawn_blocking(|| {
-        zoom_auth::TokenStore::open_default().and_then(|store| zoom_auth::sign_out(&store))
-    })
-    .await;
-    set_zoom(&a, ZoomStatus::new(ZoomState::SignedOut, ""));
-    a.link.wake.store(true, Ordering::SeqCst);
+    let res = tokio::task::spawn_blocking(move || sign_out(&a)).await;
     match res {
         Ok(Ok(revoked)) => Json(json!({"revoked":revoked})).into_response(),
         Ok(Err(e)) => api_error(e),
         Err(e) => api_error(e),
     }
+}
+
+fn sign_out(a: &App) -> Result<bool, AuthError> {
+    let tokens = {
+        let mut auth = a.link.auth.lock().unwrap();
+        if auth.signing_out {
+            return Ok(false);
+        }
+        auth.attempts.invalidate();
+        auth.revision += 1;
+        a.link.sign_out.store(true, Ordering::SeqCst);
+        set_zoom(a, ZoomStatus::new(ZoomState::SignedOut, ""));
+        a.link.wake.store(true, Ordering::SeqCst);
+        let store = TokenStore::open_default()?;
+        let tokens = store.load().ok().flatten();
+        store.clear()?;
+        auth.signing_out = true;
+        tokens
+    };
+    // A slow revoke does not block callbacks or allow a stale exchange to save.
+    let revoked = tokens.is_some_and(|tokens| {
+        let revoke = |token| zoom_auth::token::revoke(&tokens.client_id, token).is_ok();
+        let revoked = revoke(&tokens.access_token) || tokens.refresh_token.as_ref().is_some_and(revoke);
+        if !revoked {
+            log::info!("Zoom token revocation failed after clearing local tokens");
+        }
+        revoked
+    });
+    a.link.auth.lock().unwrap().signing_out = false;
+    Ok(revoked)
 }
 
 /// Updates the Zoom connection status and pushes it to the UI when it changed.
@@ -1666,6 +1901,10 @@ fn set_zoom(a: &App, st: ZoomStatus) {
         *cur = st;
     }
 }
+
+#[cfg(test)]
+#[path = "serve_link_tests.rs"]
+mod serve_link_tests;
 
 #[cfg(test)]
 mod tests {
