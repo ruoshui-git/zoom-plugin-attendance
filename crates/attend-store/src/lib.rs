@@ -51,6 +51,23 @@ fn meeting_conn(c: &Connection, id: &str) -> Result<Option<Value>> {
     )
     .optional()?)
 }
+
+fn reset_docs(c: &Connection, now: u64, keep_settings: bool) -> Result<()> {
+    // Keep revision counters so a preview from before a reset cannot match by accident.
+    c.execute(
+        "UPDATE docs SET revision=revision+1,json='[]',updated_at=?1 WHERE NOT ?2 OR key<>'settings'",
+        params![now as i64, keep_settings],
+    )?;
+    Ok(())
+}
+
+fn insert_reset_doc(c: &Connection, key: &str, value: &Value, now: u64) -> Result<()> {
+    c.execute(
+        "INSERT INTO docs(key,revision,json,updated_at) VALUES(?1,1,?2,?3) ON CONFLICT(key) DO UPDATE SET json=excluded.json",
+        params![key, value.to_string(), now as i64],
+    )?;
+    Ok(())
+}
 #[derive(Debug, Clone)]
 pub struct MeetingRow {
     pub instance_id: String,
@@ -179,7 +196,8 @@ impl Store {
         })
     }
     pub fn get_doc(&self, key: &str) -> Result<(u64, Value)> {
-        Ok(self.get_docs([key])?.into_iter().next().unwrap())
+        let [doc] = self.get_docs([key])?;
+        Ok(doc)
     }
     /// Read related configuration documents from the same SQLite snapshot.
     pub fn get_docs<const N: usize>(&self, keys: [&str; N]) -> Result<[(u64, Value); N]> {
@@ -315,9 +333,9 @@ impl Store {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             tx.execute("DELETE FROM meetings", [])?;
-            tx.execute("DELETE FROM docs", [])?;
+            reset_docs(&tx, now, false)?;
             for (key, value) in docs {
-                tx.execute("INSERT INTO docs(key,revision,json,updated_at) VALUES(?1,1,?2,?3)", params![key, value.to_string(), now as i64])?;
+                insert_reset_doc(&tx, key, value, now)?;
             }
             for record in records {
                 let meeting = &record["meeting"];
@@ -345,7 +363,7 @@ impl Store {
         &self,
         default_profile: &Value,
         now: u64,
-    ) -> Result<(usize, usize, usize, usize)> {
+    ) -> Result<(usize, usize, usize, usize, usize)> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             let records: usize = tx.query_row("SELECT COUNT(*) FROM meetings", [], |r| r.get(0))?;
@@ -358,27 +376,13 @@ impl Store {
                     .and_then(|v| v.as_array().map(Vec::len))
                     .unwrap_or(0))
             };
-            let (roster, aliases, profiles) =
-                (count("roster")?, count("aliases")?, count("profiles")?);
-            let settings: Option<String> = tx
-                .query_row("SELECT json FROM docs WHERE key='settings'", [], |r| {
-                    r.get(0)
-                })
-                .optional()?;
+            let (roster, aliases, profiles, groups) =
+                (count("roster")?, count("aliases")?, count("profiles")?, count("groups")?);
             tx.execute("DELETE FROM meetings", [])?;
-            tx.execute("DELETE FROM docs", [])?;
-            if let Some(settings) = settings {
-                tx.execute(
-                    "INSERT INTO docs(key,revision,json,updated_at) VALUES('settings',1,?1,?2)",
-                    params![settings, now as i64],
-                )?;
-            }
-            tx.execute(
-                "INSERT INTO docs(key,revision,json,updated_at) VALUES('profiles',1,?1,?2)",
-                params![serde_json::json!([default_profile]).to_string(), now as i64],
-            )?;
+            reset_docs(&tx, now, true)?;
+            insert_reset_doc(&tx, "profiles", &serde_json::json!([default_profile]), now)?;
             tx.commit()?;
-            Ok((records, roster, aliases, profiles))
+            Ok((records, roster, aliases, profiles, groups))
         })
     }
     /// Close records left open by a process shutdown, using the last persisted event time.
@@ -510,7 +514,7 @@ mod tests {
         assert_eq!(s.events("new").unwrap().len(), 1);
         assert_eq!(s.get_doc("settings").unwrap().1["exportLanguage"], "en");
         let profile = json!({"id":"default-all","name":"All participants","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true});
-        assert_eq!(s.clear_all_with_counts(&profile, 50).unwrap(), (1, 1, 0, 0));
+        assert_eq!(s.clear_all_with_counts(&profile, 50).unwrap(), (1, 1, 0, 0, 0));
         assert!(s.meetings().unwrap().is_empty());
         assert_eq!(s.get_doc("profiles").unwrap().1[0]["id"], "default-all");
         clean(&p);

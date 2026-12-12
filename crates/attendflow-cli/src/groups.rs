@@ -72,7 +72,7 @@ fn legacy_code_flags(groups: &[RosterGroup]) -> HashSet<&str> {
 
 /// Backups may carry legacy codes, but they must have unambiguous exact identities.
 pub(crate) fn read_groups(value: &Value) -> Result<Vec<RosterGroup>, String> {
-    let groups: Vec<RosterGroup> = serde_json::from_value(value.clone())
+    let groups = Vec::<RosterGroup>::deserialize(value)
         .map_err(|error| format!("invalid rosterGroups data: {error}"))?;
     let mut codes = HashSet::new();
     for group in &groups {
@@ -85,8 +85,13 @@ pub(crate) fn read_groups(value: &Value) -> Result<Vec<RosterGroup>, String> {
 }
 
 pub(crate) fn incoming_groups(body: &Value) -> Result<Vec<RosterGroup>, String> {
-    body.get("rosterGroups")
-        .map_or_else(|| Ok(Vec::new()), read_groups)
+    let mut groups = body
+        .get("rosterGroups")
+        .map_or_else(|| Ok(Vec::new()), read_groups)?;
+    for group in &mut groups {
+        group.name = validate_name(&group.name)?.into();
+    }
+    Ok(groups)
 }
 
 pub(crate) struct GroupCodes {

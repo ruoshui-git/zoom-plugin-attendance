@@ -1,4 +1,4 @@
-use super::{api_error, api_origin, now, App, JsonStatus};
+use super::{api_error, api_origin, config_csv, csv_cells, now, App, JsonStatus};
 use crate::groups::{
     ensure_groups, exact_pattern_code, group_identity, normalize_references, read_groups,
     validate_code, validate_name, GroupCodes, RosterGroup, PROFILE_GROUP_FIELDS,
@@ -60,15 +60,11 @@ impl GroupConfig {
         Ok(())
     }
 
-    fn commit(&self, store: &Store) -> Result<Value, GroupError> {
+    fn commit(self, store: &Store) -> Result<Value, GroupError> {
         let docs = [
             ("groups".into(), self.revisions.groups, json!(self.groups)),
-            ("roster".into(), self.revisions.roster, self.roster.clone()),
-            (
-                "profiles".into(),
-                self.revisions.profiles,
-                self.profiles.clone(),
-            ),
+            ("roster".into(), self.revisions.roster, self.roster),
+            ("profiles".into(), self.revisions.profiles, self.profiles),
         ];
         let revisions = store
             .put_docs_atomic(&docs, now())?
@@ -216,14 +212,20 @@ fn mutation_response(result: Result<Value, GroupError>) -> Response {
 pub(super) fn migrate_groups(store: &Store) -> anyhow::Result<()> {
     let mut config = GroupConfig::read(store)?;
     if ensure_groups(&config.roster, &config.profiles, &mut config.groups) {
-        let result = store.put_doc(
-            "groups",
-            config.revisions.groups,
-            &json!(config.groups),
+        let result = store.put_docs_checked(
+            &[(
+                "groups".into(),
+                config.revisions.groups,
+                json!(config.groups),
+            )],
+            &[
+                ("roster", config.revisions.roster),
+                ("profiles", config.revisions.profiles),
+            ],
             now(),
         )?;
-        if result.is_err() {
-            anyhow::bail!("groups changed during startup migration");
+        if let Err((key, _)) = result {
+            anyhow::bail!("{key} changed during group migration");
         }
     }
     Ok(())
@@ -404,5 +406,173 @@ pub(super) async fn api_group_delete(
         config.check(body.expected_revisions)?;
         config.delete(&body.code)?;
         config.commit(&a.store)
+    })())
+}
+
+#[derive(Serialize)]
+struct CsvChange {
+    row: usize,
+    action: &'static str,
+    code: String,
+    before: Option<RosterGroup>,
+    after: Option<RosterGroup>,
+    notes: String,
+}
+
+fn csv_plan(config: &mut GroupConfig, body: &Value) -> Result<Vec<CsvChange>, GroupError> {
+    let csv = config_csv(body).map_err(GroupError::invalid)?;
+    let rows = csv_cells(&csv, false).map_err(GroupError::invalid)?;
+    let mut rows = rows.iter().enumerate();
+    let Some((_, headers)) = rows.next() else {
+        return Err(GroupError::invalid("Missing group CSV headers."));
+    };
+    let headers: Vec<_> = headers
+        .iter()
+        .map(|cell| cell.trim().to_lowercase())
+        .collect();
+    let column = |en, zh| {
+        headers
+            .iter()
+            .position(|header| header == en || header == zh)
+    };
+    let code_col =
+        column("code", "分组代码").ok_or_else(|| GroupError::invalid("Missing code column."))?;
+    let name_col =
+        column("name", "分组名称").ok_or_else(|| GroupError::invalid("Missing name column."))?;
+    let delete_col = column("delete", "删除");
+
+    let existing = config.groups.clone();
+    let mut by_code = HashMap::new();
+    let mut by_lowercase: HashMap<_, Vec<_>> = HashMap::new();
+    for group in &existing {
+        let code = group.code.trim();
+        by_code.insert(code, group);
+        by_lowercase
+            .entry(code.to_lowercase())
+            .or_default()
+            .push(group);
+    }
+    let mut seen_existing = HashSet::new();
+    let mut seen_new = HashSet::new();
+    let mut changes = Vec::new();
+    for (index, cells) in rows {
+        if cells.iter().all(|cell| cell.trim().is_empty()) {
+            continue;
+        }
+        let get = |column| cells.get(column).map(String::as_str).unwrap_or_default();
+        let raw = get(code_col);
+        let code = raw.trim();
+        let lower = code.to_lowercase();
+        let mut change = CsvChange {
+            row: index + 1,
+            action: "Reject",
+            code: code.into(),
+            before: None,
+            after: None,
+            notes: String::new(),
+        };
+        let result = (|| -> Result<(), String> {
+            let group = match (
+                by_code.get(code),
+                by_lowercase.get(&lower).map(Vec::as_slice),
+            ) {
+                (Some(exact), _) => Some(*exact),
+                (None, Some([unique])) => Some(*unique),
+                (None, Some(_)) => {
+                    return Err("Group code is ambiguous. Enter the exact code.".into())
+                }
+                (None, None) => None,
+            };
+            let first = if let Some(group) = group {
+                change.code.clone_from(&group.code);
+                change.before = Some(group.clone());
+                seen_existing.insert(group.code.trim())
+            } else {
+                seen_new.insert(lower)
+            };
+            if !first {
+                return Err("Group appears more than once in the import.".into());
+            }
+            let delete = match delete_col.map_or("", get).trim().to_lowercase().as_str() {
+                "yes" | "true" | "1" | "是" => true,
+                "" | "no" | "false" | "0" | "否" => false,
+                _ => return Err("Invalid delete flag.".into()),
+            };
+            if delete {
+                let group = group.ok_or("Group not found.")?;
+                config.delete(&group.code).map_err(|error| match error {
+                    GroupError::WouldWiden(ids) => {
+                        let labels = profile_rows(&config.profiles)
+                            .filter(|profile| {
+                                profile["id"]
+                                    .as_str()
+                                    .is_some_and(|id| ids.iter().any(|item| item == id))
+                            })
+                            .filter_map(|profile| {
+                                profile["name"]
+                                    .as_str()
+                                    .filter(|name| !name.is_empty())
+                                    .or_else(|| profile["id"].as_str())
+                            })
+                            .collect::<Vec<_>>();
+                        format!(
+                            "Change these profiles first to keep their group scope: {}.",
+                            labels.join(", ")
+                        )
+                    }
+                    _ => "Group not found.".into(),
+                })?;
+                change.action = "Delete";
+                return Ok(());
+            }
+            let name = validate_name(get(name_col))?;
+            if let Some(group) = group {
+                let index = config
+                    .group_index(group.code.trim())
+                    .map_err(|_| "Group not found.")?;
+                let group = &mut config.groups[index];
+                if !name.is_empty() {
+                    group.name = name.into();
+                }
+                change.action = "Update";
+                change.after = Some(group.clone());
+            } else {
+                let group = RosterGroup {
+                    code: validate_code(raw)?.into(),
+                    name: name.into(),
+                };
+                change.action = "Add";
+                change.after = Some(group.clone());
+                config.groups.push(group);
+            }
+            Ok(())
+        })();
+        if let Err(notes) = result {
+            change.notes = notes;
+        }
+        changes.push(change);
+    }
+    Ok(changes)
+}
+
+pub(super) fn group_csv_preview(store: &Store, body: &Value) -> Response {
+    mutation_response((|| {
+        let mut config = GroupConfig::read(store)?;
+        let changes = csv_plan(&mut config, body)?;
+        Ok(json!({"expectedRevisions":config.revisions,"value":config.groups,"changes":changes}))
+    })())
+}
+
+pub(super) fn group_csv_commit(store: &Store, body: &Value) -> Response {
+    mutation_response((|| {
+        let expected = serde_json::from_value(body["expectedRevisions"].clone())
+            .map_err(|error| GroupError::invalid(format!("Invalid expectedRevisions: {error}")))?;
+        let mut config = GroupConfig::read(store)?;
+        config.check(expected)?;
+        let changes = csv_plan(&mut config, body)?;
+        if !changes.iter().any(|change| change.action != "Reject") {
+            return Err(GroupError::invalid("The CSV has no applicable group rows."));
+        }
+        config.commit(store)
     })())
 }
