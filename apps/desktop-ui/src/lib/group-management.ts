@@ -83,30 +83,3 @@ export function groupOptionsWithCodes(groups: readonly RosterGroup[], codes: rea
   }
   return [...options.values()];
 }
-
-// Occurrence subtraction preserves original strings, multiplicity and order.
-export function subtractPatterns(tokens: readonly string[], removed: readonly string[]): string[] {
-  const remaining = new Map<string, number>();
-  for (const token of removed) remaining.set(token, (remaining.get(token) ?? 0) + 1);
-  return tokens.filter((token) => {
-    const count = remaining.get(token) ?? 0;
-    if (!count) return true;
-    remaining.set(token, count - 1);
-    return false;
-  });
-}
-
-export function rebasePatterns(original: string[], draft: string[], current: string[]): string[] {
-  const sameOrder = (a: string[], b: string[]) => a.length === b.length && a.every((token, i) => token === b[i]);
-  if (sameOrder(draft, original)) return current;
-  if (sameOrder(current, original)) return draft;
-
-  const added = subtractPatterns(draft, original);
-  const removed = subtractPatterns(original, draft);
-  const concurrentAdded = subtractPatterns(current, original);
-  const concurrentRemoved = subtractPatterns(original, current);
-  if (sameOrder(draft, [...subtractPatterns(original, removed), ...added])) {
-    return [...subtractPatterns(current, subtractPatterns(removed, concurrentRemoved)), ...subtractPatterns(added, concurrentAdded)];
-  }
-  return [...subtractPatterns(draft, subtractPatterns(concurrentRemoved, removed)), ...subtractPatterns(concurrentAdded, added)];
-}

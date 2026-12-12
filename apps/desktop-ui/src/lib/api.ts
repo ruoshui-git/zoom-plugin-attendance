@@ -12,21 +12,25 @@ const value = <T>(store: {
 const set = (store: any, next: any) => store.set(next);
 type DataTarget = "live" | "viewed";
 let viewedRequest = 0;
+let viewedRecordRequest = 0;
 const recordCache = new Map<string, any>();
 let refreshRun: Promise<void> | null = null;
 let queuedChanged = new Set<string>();
 let refreshQueued = false;
-let configurationEpoch = 0;
-let configRequest = 0;
+let recordReads = new AbortController();
 let configurationRefresh: Promise<void> | null = null;
+const configKeys = ["roster", "aliases", "profiles", "settings", "groups"] as const;
+const recordConfigKeys = new Set<string>(["roster", "aliases", "profiles"]);
+type ConfigDocument = { revision: number; value: any };
+type ConfigDocuments = Record<string, ConfigDocument>;
 function storesFor(target: DataTarget = "live") {
   return target === "viewed"
     ? { meeting: s.viewedMeeting, record: s.viewedRecord, state: s.viewedState, revision: s.viewedStateRevision, events: s.viewedEvents }
     : { meeting: s.meeting, record: s.record, state: s.stateValue, revision: s.stateRevision, events: s.recordEvents };
 }
 
-export async function get(path: string) {
-  const response = await fetch(path);
+export async function get(path: string, signal?: AbortSignal) {
+  const response = await (signal ? fetch(path, { signal }) : fetch(path));
   if (!response.ok) throw Error(`${response.status}`);
   return response.json();
 }
@@ -87,7 +91,10 @@ export function saveRosterGroups(groups: RosterGroup[], revision?: number): Prom
 
 async function mutateGroups(path: string, body: object): Promise<GroupMutationResult> {
   const result = await postGroups<GroupMutationResult>(path, body);
-  await reloadGroupConfiguration();
+  const current = value(s.configRevision);
+  if (Object.entries(result.revisions).some(([key, revision]) => (current[key] ?? -1) < revision)) {
+    await loadConfig();
+  }
   return result;
 }
 
@@ -118,23 +125,23 @@ export async function startNewRecord() {
 }
 export async function loadViewedRecord(meeting: s.Meeting) {
   const token = ++viewedRequest;
-  const epoch = configurationEpoch;
+  const recordToken = ++viewedRecordRequest;
+  const signal = recordReads.signal;
   set(s.viewedMeeting, meeting);
   set(s.viewedRecord, { rows: [], summary: {}, loading: true });
   set(s.viewedState, { mode: "generic", reconciliationDecisions: [], manualSnapshots: [], raiseHandEntries: [], raiseHandCaptures: [] });
   set(s.viewedStateRevision, 0);
   set(s.viewedEvents, []);
-  const safe = async (path: string, fallback: any) => { try { return await get(path); } catch { return fallback; } };
+  const safe = async (path: string, fallback: any, signal?: AbortSignal) => { try { return await get(path, signal); } catch { return fallback; } };
   const [record, state, events] = await Promise.all([
-    safe(`/api/meetings/${meeting.instanceId}/record`, { rows: [], summary: {} }),
+    safe(`/api/meetings/${meeting.instanceId}/record`, { rows: [], summary: {} }, signal),
     safe(`/api/meetings/${meeting.instanceId}/state`, { value: {} }),
     safe(`/api/meetings/${meeting.instanceId}/events`, []),
   ]);
   if (token !== viewedRequest || value(s.viewedMeeting)?.instanceId !== meeting.instanceId) return;
   setViewedState(state);
   set(s.viewedEvents, events);
-  if (configurationRefresh && epoch === configurationEpoch) await configurationRefresh;
-  if (token === viewedRequest && epoch === configurationEpoch) set(s.viewedRecord, { ...record, loading: false });
+  if (recordToken === viewedRecordRequest && !signal.aborted) set(s.viewedRecord, { ...record, loading: false });
 }
 // Applies a GET /state response to the viewed-record stores (revision included, so a
 // later saveRecordState(..., "viewed") is not rejected as a conflict).
@@ -153,26 +160,26 @@ export function refresh(options: { changed?: string[] } = {}): Promise<void> {
       queuedChanged = new Set();
       refreshQueued = false;
       while (configurationRefresh) await configurationRefresh;
-      await refreshOnce(changed, configurationEpoch);
+      await refreshOnce(changed);
     } while (refreshQueued || queuedChanged.size);
   })().finally(() => { refreshRun = null; refreshQueued = false; });
   return refreshRun;
 }
-async function refreshOnce(changed: Set<string>, epoch: number, includeConfig = false) {
+async function refreshOnce(changed: Set<string>, rebuildForConfig = false) {
+  const signal = recordReads.signal;
   try {
-    const [meetingsResponse, config] = await Promise.all([
-      get("/api/meetings").catch(() => null),
-      includeConfig ? readConfig() : null,
-    ]);
-    if (epoch !== configurationEpoch) return;
-    if (!Array.isArray(meetingsResponse) && !includeConfig) return;
+    const meetingsResponse = await get("/api/meetings", signal).catch(() => null);
+    if (signal.aborted) return;
+    if (!Array.isArray(meetingsResponse) && !rebuildForConfig) return;
     const list: s.Meeting[] = Array.isArray(meetingsResponse) ? meetingsResponse : value(s.meetings);
-    if (!includeConfig) set(s.meetings, list);
+    set(s.meetings, list);
 
     const live = value(s.meeting) || list.find((item) => !item.endedAt);
-    const viewed = includeConfig ? value(s.viewedMeeting) : null;
+    const viewed = rebuildForConfig ? value(s.viewedMeeting) : null;
+    const viewedToken = viewedRequest;
+    const viewedRecordToken = viewed ? ++viewedRecordRequest : viewedRecordRequest;
     const ids = new Set(list.map((item) => item.instanceId));
-    const neededIds = new Set(list.filter((item) => includeConfig || !recordCache.has(item.instanceId) || !item.endedAt || changed.has(item.instanceId))
+    const neededIds = new Set(list.filter((item) => !recordCache.has(item.instanceId) || !item.endedAt || changed.has(item.instanceId))
       .map((item) => item.instanceId));
     if (live && !ids.has(live.instanceId)) neededIds.add(live.instanceId);
     if (viewed) neededIds.add(viewed.instanceId);
@@ -180,18 +187,16 @@ async function refreshOnce(changed: Set<string>, epoch: number, includeConfig = 
     const fetched = new Map<string, any>();
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, async () => {
-      while (cursor < need.length && epoch === configurationEpoch) {
+      while (cursor < need.length && !signal.aborted) {
         const id = need[cursor++];
-        try { fetched.set(id, await get(`/api/meetings/${id}/record`)); }
-        catch { fetched.set(id, { rows: [], summary: {} }); }
+        try { fetched.set(id, await get(`/api/meetings/${id}/record`, signal)); }
+        catch { /* Leave failed records uncached so a later refresh can retry them. */ }
       }
     }));
-    if (epoch !== configurationEpoch) return;
+    if (signal.aborted) return;
     for (const id of recordCache.keys()) if (!ids.has(id)) recordCache.delete(id);
     for (const [id, record] of fetched) if (ids.has(id)) recordCache.set(id, record);
     const stats: [string, number, string][] = list.map((item) => [item.instanceId, Number(recordCache.get(item.instanceId)?.summary?.seen ?? recordCache.get(item.instanceId)?.summary?.fullPresent) || 0, item.mode || "generic"]);
-    if (config) applyConfig(config);
-    if (includeConfig) set(s.meetings, list);
     set(
       s.recordCounts,
       Object.fromEntries(stats.map(([id, count]) => [id, count])),
@@ -205,61 +210,71 @@ async function refreshOnce(changed: Set<string>, epoch: number, includeConfig = 
     const liveRecord = fetched.get(activeId) || recordCache.get(activeId);
     if (!active && live) set(s.meeting, live);
     if (liveRecord) set(s.record, liveRecord);
-    if (viewed && value(s.viewedMeeting)?.instanceId === viewed.instanceId && fetched.has(viewed.instanceId)) {
-      set(s.viewedRecord, { ...fetched.get(viewed.instanceId), loading: false });
+    if (viewed && viewedToken === viewedRequest && viewedRecordToken === viewedRecordRequest && value(s.viewedMeeting)?.instanceId === viewed.instanceId) {
+      const updated = fetched.get(viewed.instanceId);
+      if (updated) set(s.viewedRecord, { ...updated, loading: false });
+      else if (value(s.viewedRecord).loading) set(s.viewedRecord, { rows: [], summary: {}, loading: false });
     }
     if (!active && live) await loadState("live");
   } catch {}
 }
 function invalidateRecord(id?: string) { if (id) recordCache.delete(id); }
 
-export function reloadGroupConfiguration(): Promise<void> {
-  // A committed config change invalidates attendance already being requested by other views.
-  const epoch = ++configurationEpoch;
-  const pending = refreshOnce(new Set(), epoch, true).then(() => {
-    if (epoch !== configurationEpoch) return configurationRefresh;
-  }).then(() => {}).finally(() => {
+function rebuildRecordsForConfig() {
+  recordReads.abort();
+  recordReads = new AbortController();
+  recordCache.clear();
+  const pending = refreshOnce(new Set(), true).finally(() => {
     if (configurationRefresh === pending) configurationRefresh = null;
   });
   configurationRefresh = pending;
-  return pending;
 }
 
-async function readConfig() {
-  const configs: any = {};
-  const revisions: any = {};
-  await Promise.all(["roster", "aliases", "profiles", "settings", "groups"].map(async (key) => {
+async function readConfig(committed: ConfigDocuments = {}) {
+  const documents = { ...committed };
+  await Promise.all(configKeys.map(async (key) => {
     try {
-      const data = key === "groups" ? await getRosterGroups() : await get(`/api/config/${key}`);
-      configs[key] = data.value;
-      revisions[key] = data.revision;
-    } catch {
-      configs[key] = [];
-    }
+      const data: ConfigDocument = key === "groups" ? await getRosterGroups() : await get(`/api/config/${key}`);
+      if (Number.isInteger(data?.revision) && data.revision > (documents[key]?.revision ?? -1)) documents[key] = data;
+    } catch { /* Keep the last accepted document if this read failed. */ }
   }));
-  return { configs, revisions };
+  return documents;
 }
 export async function loadConfig() {
-  if (configurationRefresh) return configurationRefresh;
-  const epoch = configurationEpoch;
-  const request = ++configRequest;
-  const config = await readConfig();
-  if (configurationRefresh) return configurationRefresh;
-  if (epoch === configurationEpoch && request === configRequest) applyConfig(config);
+  applyConfig(await readConfig());
 }
-function applyConfig({ configs, revisions }: Awaited<ReturnType<typeof readConfig>>) {
+export const reloadGroupConfiguration = loadConfig;
+
+let savedSettingsSnapshot: any = { ...value(s.settings) };
+
+function applyConfig(documents: ConfigDocuments): boolean {
+  const configs = { ...value(s.configs) };
+  const revisions = { ...value(s.configRevision) };
+  let accepted = false;
+  let deriveRecords = false;
+  for (const [key, document] of Object.entries(documents)) {
+    if (!Number.isInteger(document?.revision) || document.revision <= (revisions[key] ?? -1)) continue;
+    // An atomic group commit can bump unchanged roster and profile revisions.
+    if (recordConfigKeys.has(key) && (configs[key] !== undefined || refreshRun || recordCache.size || value(s.viewedMeeting))
+      && JSON.stringify(configs[key]) !== JSON.stringify(document.value)) deriveRecords = true;
+    configs[key] = document.value;
+    revisions[key] = document.revision;
+    accepted = true;
+    if (key === "settings") {
+      // An uninitialized settings doc is stored as [].
+      const stored = document.value;
+      savedSettingsSnapshot = {
+        exportLanguage: "en", filterDefaultsClosed: false,
+        ...(stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {}),
+      };
+      set(s.settings, { ...savedSettingsSnapshot });
+    }
+  }
+  if (!accepted) return false;
   set(s.configs, configs);
   set(s.configRevision, revisions);
-  set(
-    s.settings,
-    // An uninitialized settings doc is stored as [], which must not replace the defaults.
-    {
-      exportLanguage: "en",
-      filterDefaultsClosed: false,
-      ...(configs.settings && typeof configs.settings === "object" && !Array.isArray(configs.settings) ? configs.settings : {}),
-    },
-  );
-  savedSettingsSnapshot = { ...value(s.settings) };
+  if (deriveRecords) rebuildRecordsForConfig();
+  return deriveRecords;
 }
 export async function saveConfig(key: string, next: any, expectedRevision?: number) {
   const revisions = value(s.configRevision);
@@ -271,23 +286,13 @@ export async function saveConfig(key: string, next: any, expectedRevision?: numb
   if (response.status === 409) {
     if (key === "groups") throw new GroupApiError(409, await response.json().catch(() => ({ error: "stale_revision" })));
     await loadConfig();
-    throw Error(
-      t(
-        "数据已被其他窗口修改，请重试。",
-        "Data changed in another window. Please retry.",
-      ),
-    );
+    throw Error(t("数据已被其他窗口修改，请重试。", "Data changed in another window. Please retry."));
   }
   if (!response.ok) throw Error(await response.text());
-  const data = await response.json();
-  if (["roster", "profiles", "groups"].includes(key)) await reloadGroupConfiguration();
-  else {
-    ++configRequest;
-    set(s.configs, { ...value(s.configs), [key]: data.value });
-    set(s.configRevision, { ...value(s.configRevision), [key]: data.revision });
-  }
+  const documents = { [key]: await response.json() };
+  // These writes may also update groups or remove aliases. Read them before publishing the batch.
+  applyConfig(key === "roster" || key === "profiles" ? await readConfig(documents) : documents);
 }
-let savedSettingsSnapshot: any = { ...value(s.settings) };
 export async function saveSettings() {
   try {
     // Compare with defaults applied: a missing value and its default are the same setting.
@@ -297,7 +302,6 @@ export async function saveSettings() {
     const current = value(s.settings); const settings = norm(current);
     if (before.exportLanguage !== settings.exportLanguage) toast.success(settings.exportLanguage === "zh" ? t("导出语言已设置为中文。", "Export language set to Chinese.") : t("导出语言已设置为英文。", "Export language set to English."));
     if (before.filterDefaultsClosed !== settings.filterDefaultsClosed) toast.success(settings.filterDefaultsClosed ? t("筛选器默认关闭。", "Filters default to closed.") : t("筛选器默认打开。", "Filters default to open."));
-    savedSettingsSnapshot = { ...current };
   } catch (error: any) {
     toast.error(`${t("保存失败：", "Save failed: ")}${error.message}`);
   }
@@ -559,17 +563,20 @@ export async function loadRecordEvents(target: DataTarget = "live") {
 export async function refreshViewedRecord(instanceId: string) {
   if (value(s.viewedMeeting)?.instanceId !== instanceId) return;
   const token = viewedRequest;
-  const epoch = configurationEpoch;
+  const recordToken = ++viewedRecordRequest;
+  const signal = recordReads.signal;
   const [record, state, events] = await Promise.all([
-    get(`/api/meetings/${instanceId}/record`).catch(() => null),
+    get(`/api/meetings/${instanceId}/record`, signal).catch(() => null),
     get(`/api/meetings/${instanceId}/state`).catch(() => null),
     get(`/api/meetings/${instanceId}/events`).catch(() => null),
   ]);
   if (token !== viewedRequest || value(s.viewedMeeting)?.instanceId !== instanceId) return;
   if (state) setViewedState(state);
   if (events) set(s.viewedEvents, events);
-  if (configurationRefresh && epoch === configurationEpoch) await configurationRefresh;
-  if (record && token === viewedRequest && epoch === configurationEpoch) set(s.viewedRecord, { ...record, loading: false });
+  if (recordToken === viewedRecordRequest && !signal.aborted) {
+    if (record) set(s.viewedRecord, { ...record, loading: false });
+    else if (value(s.viewedRecord).loading) set(s.viewedRecord, { rows: [], summary: {}, loading: false });
+  }
 }
 export function currentUsers() {
   const users = new Map<string, any>();
@@ -709,12 +716,7 @@ export async function saveDecision(decision: any, revertId?: string) {
     );
     if (response.status === 409 && attempt === 0) {
       await loadState();
-      const aliases = await get("/api/config/aliases");
-      set(s.configs, { ...value(s.configs), aliases: aliases.value });
-      set(s.configRevision, {
-        ...value(s.configRevision),
-        aliases: aliases.revision,
-      });
+      applyConfig({ aliases: await get("/api/config/aliases") });
       continue;
     }
     const data = await response.json().catch(() => ({}));
@@ -724,14 +726,10 @@ export async function saveDecision(decision: any, revertId?: string) {
       );
     set(s.stateRevision, data.revision);
     set(s.stateValue, data.value);
-    invalidateRecord(active.instanceId);
-    set(s.configRevision, {
-      ...value(s.configRevision),
-      aliases: data.aliasesRevision,
-    });
-    const aliases = await get("/api/config/aliases");
-    set(s.configs, { ...value(s.configs), aliases: aliases.value });
-    invalidateRecord(active.instanceId); await refresh({ changed: [active.instanceId] });
+    if (!applyConfig({ aliases: await get("/api/config/aliases") })) {
+      invalidateRecord(active.instanceId);
+      await refresh({ changed: [active.instanceId] });
+    }
     toast.success(
       revertId
         ? t("已撤销决定", "Decision reverted")
