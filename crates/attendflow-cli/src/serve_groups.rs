@@ -1,0 +1,408 @@
+use super::{api_error, api_origin, now, App, JsonStatus};
+use crate::groups::{
+    ensure_groups, exact_pattern_code, group_identity, normalize_references, read_groups,
+    validate_code, validate_name, GroupCodes, RosterGroup, PROFILE_GROUP_FIELDS,
+};
+use attend_store::Store;
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+struct GroupRevisions {
+    groups: u64,
+    roster: u64,
+    profiles: u64,
+}
+
+const GROUP_DOCS: [&str; 3] = ["groups", "roster", "profiles"];
+
+struct GroupConfig {
+    revisions: GroupRevisions,
+    groups: Vec<RosterGroup>,
+    roster: Value,
+    profiles: Value,
+}
+
+impl GroupConfig {
+    fn read(store: &Store) -> anyhow::Result<Self> {
+        let [(groups_rev, groups), (roster_rev, roster), (profiles_rev, profiles)] =
+            store.get_docs(GROUP_DOCS)?;
+        Ok(Self {
+            revisions: GroupRevisions {
+                groups: groups_rev,
+                roster: roster_rev,
+                profiles: profiles_rev,
+            },
+            groups: read_groups(&groups).map_err(anyhow::Error::msg)?,
+            roster,
+            profiles,
+        })
+    }
+
+    fn check(&self, expected: GroupRevisions) -> Result<(), GroupError> {
+        let actual = self.revisions;
+        for (key, (want, got)) in GROUP_DOCS.into_iter().zip([
+            (expected.groups, actual.groups),
+            (expected.roster, actual.roster),
+            (expected.profiles, actual.profiles),
+        ]) {
+            if want != got {
+                return Err(GroupError::Stale(key.to_owned(), got));
+            }
+        }
+        Ok(())
+    }
+
+    fn commit(&self, store: &Store) -> Result<Value, GroupError> {
+        let docs = [
+            ("groups".into(), self.revisions.groups, json!(self.groups)),
+            ("roster".into(), self.revisions.roster, self.roster.clone()),
+            (
+                "profiles".into(),
+                self.revisions.profiles,
+                self.profiles.clone(),
+            ),
+        ];
+        let revisions = store
+            .put_docs_atomic(&docs, now())?
+            .map_err(|(key, revision)| GroupError::Stale(key, revision))?;
+        Ok(json!({"revisions": GroupRevisions {
+            groups: revisions[0], roster: revisions[1], profiles: revisions[2],
+        }}))
+    }
+
+    fn group_index(&self, code: &str) -> Result<usize, GroupError> {
+        self.groups
+            .iter()
+            .position(|group| group.code.trim() == code)
+            .ok_or(GroupError::NotFound)
+    }
+
+    fn rename(&mut self, from: &str, to: &str, name: Option<&str>) -> Result<(), GroupError> {
+        let from = from.trim();
+        let index = self.group_index(from)?;
+        let to = validate_code(to).map_err(GroupError::invalid)?;
+        let lower = to.to_lowercase();
+        if self
+            .groups
+            .iter()
+            .enumerate()
+            .any(|(i, group)| i != index && group.code.trim().to_lowercase() == lower)
+        {
+            return Err(GroupError::CodeConflict);
+        }
+        if let Some(name) = name {
+            self.groups[index].name = validate_name(name).map_err(GroupError::invalid)?.into();
+        }
+        if from != to {
+            self.groups[index].code = to.into();
+            self.cascade(from, Some(to));
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, code: &str) -> Result<(), GroupError> {
+        let code = code.trim();
+        let index = self.group_index(code)?;
+        let profiles: Vec<_> = profile_rows(&self.profiles)
+            .filter(|profile| {
+                profile["includedSubgroups"]
+                    .as_array()
+                    .is_some_and(|entries| {
+                        !entries.is_empty()
+                            && entries.iter().all(|entry| matches_exact(entry, code))
+                    })
+            })
+            .filter_map(|profile| profile["id"].as_str().map(str::to_owned))
+            .collect();
+        if !profiles.is_empty() {
+            return Err(GroupError::WouldWiden(profiles));
+        }
+        self.groups.remove(index);
+        self.cascade(code, None);
+        Ok(())
+    }
+
+    fn cascade(&mut self, code: &str, replacement: Option<&str>) {
+        for person in self.roster.as_array_mut().into_iter().flatten() {
+            if person["group"].as_str().and_then(group_identity) == Some(code) {
+                person["group"] = json!(replacement.unwrap_or(""));
+            }
+        }
+        for profile in self.profiles.as_array_mut().into_iter().flatten() {
+            for field in PROFILE_GROUP_FIELDS {
+                let Some(patterns) = profile.get_mut(field).and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                if let Some(to) = replacement {
+                    for entry in patterns
+                        .iter_mut()
+                        .filter(|entry| matches_exact(entry, code))
+                    {
+                        *entry = json!(to);
+                    }
+                } else {
+                    patterns.retain(|entry| !matches_exact(entry, code));
+                }
+            }
+        }
+    }
+}
+
+fn profile_rows(profiles: &Value) -> impl Iterator<Item = &Value> {
+    profiles.as_array().into_iter().flatten()
+}
+
+fn matches_exact(entry: &Value, code: &str) -> bool {
+    entry.as_str().and_then(exact_pattern_code) == Some(code)
+}
+
+enum GroupError {
+    Invalid(String),
+    NotFound,
+    CodeConflict,
+    WouldWiden(Vec<String>),
+    Stale(String, u64),
+    Store(anyhow::Error),
+}
+
+impl From<anyhow::Error> for GroupError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl GroupError {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::Invalid(message.into())
+    }
+
+    fn response(self) -> Response {
+        let (status, body) = match self {
+            Self::Invalid(message) => (
+                StatusCode::BAD_REQUEST,
+                json!({"error":"validation_error","message":message}),
+            ),
+            Self::NotFound => (StatusCode::NOT_FOUND, json!({"error":"group_not_found"})),
+            Self::CodeConflict => (StatusCode::CONFLICT, json!({"error":"code_conflict"})),
+            Self::WouldWiden(profiles) => (
+                StatusCode::CONFLICT,
+                json!({"error":"would_widen_profile","profiles":profiles}),
+            ),
+            Self::Stale(key, revision) => (
+                StatusCode::CONFLICT,
+                json!({"error":"stale_revision","key":key,"revision":revision}),
+            ),
+            Self::Store(error) => return api_error(error),
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+fn mutation_response(result: Result<Value, GroupError>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => error.response(),
+    }
+}
+
+pub(super) fn migrate_groups(store: &Store) -> anyhow::Result<()> {
+    let mut config = GroupConfig::read(store)?;
+    if ensure_groups(&config.roster, &config.profiles, &mut config.groups) {
+        let result = store.put_doc(
+            "groups",
+            config.revisions.groups,
+            &json!(config.groups),
+            now(),
+        )?;
+        if result.is_err() {
+            anyhow::bail!("groups changed during startup migration");
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn save_groups(store: &Store, revision: u64, value: &Value) -> Response {
+    mutation_response((|| {
+        let (actual, stored) = store.get_doc("groups")?;
+        if revision != actual {
+            return Err(GroupError::Stale("groups".into(), actual));
+        }
+        let existing = read_groups(&stored).map_err(anyhow::Error::msg)?;
+        let mut groups = read_groups(value).map_err(GroupError::invalid)?;
+        let submitted: HashSet<_> = groups.iter().map(|group| group.code.trim()).collect();
+        if existing
+            .iter()
+            .any(|group| !submitted.contains(group.code.trim()))
+        {
+            return Err(GroupError::invalid(
+                "Use the group rename or delete operation to change a group code.",
+            ));
+        }
+        let old: HashMap<_, _> = existing
+            .iter()
+            .map(|group| (group.code.trim(), group))
+            .collect();
+        let mut codes = GroupCodes::new(&existing);
+        for group in &mut groups {
+            if let Some(previous) = old.get(group.code.trim()) {
+                group.code.clone_from(&previous.code);
+                if group.name == previous.name {
+                    continue;
+                }
+            } else {
+                validate_code(&group.code).map_err(GroupError::invalid)?;
+                group.code = codes
+                    .reference(&group.code)
+                    .map_err(|_| GroupError::CodeConflict)?;
+            }
+            group.name = validate_name(&group.name)
+                .map_err(GroupError::invalid)?
+                .into();
+        }
+        let value = json!(groups);
+        let revision = store
+            .put_doc("groups", revision, &value, now())?
+            .map_err(|actual| GroupError::Stale("groups".into(), actual))?;
+        Ok(json!({"revision":revision,"value":value}))
+    })())
+}
+
+pub(super) fn save_group_references(
+    store: &Store,
+    key: &str,
+    revision: u64,
+    mut value: Value,
+) -> Response {
+    let result = (|| -> anyhow::Result<Response> {
+        let mut config = GroupConfig::read(store)?;
+        let (actual, old, other) = if key == "roster" {
+            (
+                config.revisions.roster,
+                &config.roster,
+                ("profiles", config.revisions.profiles),
+            )
+        } else {
+            (
+                config.revisions.profiles,
+                &config.profiles,
+                ("roster", config.revisions.roster),
+            )
+        };
+        let stale = |actual| {
+            Json(json!({"error":"stale_revision","revision":actual}))
+                .into_response_with_status(StatusCode::CONFLICT)
+        };
+        if actual != revision {
+            return Ok(stale(actual));
+        }
+        let mut codes = GroupCodes::new(&config.groups);
+        if let Err(message) = normalize_references(key, &mut value, old, &mut codes) {
+            return Ok(super::preset_validation_error(message));
+        }
+        let mut docs = vec![(key.to_owned(), revision, value.clone())];
+        let mut dependencies = vec![other];
+        let (roster, profiles) = if key == "roster" {
+            let (revision, aliases) = store.get_doc("aliases")?;
+            let ids: HashSet<_> = value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|person| person["personId"].as_u64())
+                .collect();
+            let filtered: Vec<_> = aliases
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|alias| {
+                    alias["personId"]
+                        .as_u64()
+                        .is_some_and(|id| ids.contains(&id))
+                })
+                .cloned()
+                .collect();
+            if aliases != json!(filtered) {
+                docs.push(("aliases".into(), revision, json!(filtered)));
+            } else {
+                dependencies.push(("aliases", revision));
+            }
+            (&value, &config.profiles)
+        } else {
+            (&config.roster, &value)
+        };
+        if ensure_groups(roster, profiles, &mut config.groups) {
+            docs.push((
+                "groups".into(),
+                config.revisions.groups,
+                json!(config.groups),
+            ));
+        } else {
+            dependencies.push(("groups", config.revisions.groups));
+        }
+        Ok(match store.put_docs_checked(&docs, &dependencies, now())? {
+            Ok(revisions) => Json(json!({"revision":revisions[0],"value":value})).into_response(),
+            Err((conflict, actual)) if conflict == key => stale(actual),
+            Err((conflict, actual)) => GroupError::Stale(conflict, actual).response(),
+        })
+    })();
+    result.unwrap_or_else(api_error)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameGroup {
+    from: String,
+    to: String,
+    name: Option<String>,
+    expected_revisions: GroupRevisions,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteGroup {
+    code: String,
+    expected_revisions: GroupRevisions,
+}
+
+pub(super) async fn api_group_rename(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(response) = api_origin(&a, &headers) {
+        return response;
+    }
+    mutation_response((|| {
+        let body: RenameGroup =
+            serde_json::from_value(body).map_err(|error| GroupError::invalid(error.to_string()))?;
+        let mut config = GroupConfig::read(&a.store)?;
+        config.check(body.expected_revisions)?;
+        config.rename(&body.from, &body.to, body.name.as_deref())?;
+        config.commit(&a.store)
+    })())
+}
+
+pub(super) async fn api_group_delete(
+    State(a): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Some(response) = api_origin(&a, &headers) {
+        return response;
+    }
+    mutation_response((|| {
+        let body: DeleteGroup =
+            serde_json::from_value(body).map_err(|error| GroupError::invalid(error.to_string()))?;
+        let mut config = GroupConfig::read(&a.store)?;
+        config.check(body.expected_revisions)?;
+        config.delete(&body.code)?;
+        config.commit(&a.store)
+    })())
+}

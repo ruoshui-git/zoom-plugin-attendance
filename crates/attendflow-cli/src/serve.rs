@@ -36,6 +36,10 @@ use crate::window_state::{self, Mode, Rect, WindowState};
 use anyhow::Context;
 use std::sync::OnceLock;
 use zoom_auth::applink::{AppLink, RECEIVER_PORT};
+
+#[path = "serve_groups.rs"]
+mod serve_groups;
+use serve_groups::{api_group_delete, api_group_rename, migrate_groups, save_group_references, save_groups};
 use zoom_auth::attempt::{Accepted, Generation, Started, RECEIVE_TIMEOUT};
 use zoom_auth::{AuthError, TokenSet, TokenStore};
 
@@ -800,6 +804,7 @@ fn run_bound(
             rows.push(json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true}));
             let _=app.store.put_doc("profiles",profile_revision,&json!(rows),now())?;
         }
+        migrate_groups(&app.store)?;
         import_logs(&app, &app.log_dir);
         // A resume point is only valid for a meeting whose end was never recorded and
         // that was seen within the resume window; that one stays open for resumption.
@@ -845,6 +850,8 @@ fn run_bound(
         let router = Router::new()
             .route("/bridge", get(ws))
             .route("/api/config/:key", get(api_get_config).put(api_put_config))
+            .route("/api/groups/rename", post(api_group_rename))
+            .route("/api/groups/delete", post(api_group_delete))
             .route("/api/names/pinyin", post(api_name_pinyin))
             .route(
                 "/api/config/:key/import/preview",
@@ -986,6 +993,7 @@ pub fn app(connect: bool) -> anyhow::Result<()> {
         .with_download_started_handler(|download_url, suggested_path| {
             if !download_url.contains("/api/config/roster/export")
                 && !download_url.contains("/api/config/aliases/export")
+                && !download_url.contains("/api/config/groups/export")
             {
                 return true;
             }
@@ -2547,7 +2555,7 @@ async fn api_get_config(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    if !["roster", "aliases", "profiles", "settings"].contains(&key.as_str()) {
+    if !["roster", "aliases", "profiles", "settings", "groups"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     if key == "profiles" {
@@ -2578,13 +2586,16 @@ async fn api_put_config(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    if !["roster", "aliases", "profiles", "settings"].contains(&key.as_str()) {
+    if !["roster", "aliases", "profiles", "settings", "groups"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(rev) = body["revision"].as_u64() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let val = body.get("value").cloned().unwrap_or(Value::Null);
+    if key == "groups" {
+        return save_groups(&a.store, rev, &val);
+    }
     if let Some(message) = validate_config(&a, &key, &val) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -2592,38 +2603,14 @@ async fn api_put_config(
         )
             .into_response();
     }
+    if matches!(key.as_str(), "roster" | "profiles") {
+        return save_group_references(&a.store, &key, rev, val);
+    }
     match a.store.put_doc(&key, rev, &val, now()) {
-        Ok(Ok(revision)) => {
-            if key == "roster" {
-                prune_orphan_aliases(&a, &val);
-            }
-            Json(json!({"revision":revision,"value":val})).into_response()
-        }
+        Ok(Ok(revision)) => Json(json!({"revision":revision,"value":val})).into_response(),
         Ok(Err(actual)) => Json(json!({"error":"stale_revision","revision":actual}))
             .into_response_with_status(StatusCode::CONFLICT),
         Err(e) => api_error(e),
-    }
-}
-fn prune_orphan_aliases(a: &App, roster: &Value) {
-    let ids: std::collections::HashSet<i64> = roster
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|x| x["personId"].as_i64().or_else(|| x["id"].as_i64()))
-        .collect();
-    if let Ok((revision, aliases)) = a.store.get_doc("aliases") {
-        if let Some(rows) = aliases.as_array() {
-            let filtered: Vec<Value> = rows
-                .iter()
-                .filter(|x| ids.contains(&x["personId"].as_i64().unwrap_or(-1)))
-                .cloned()
-                .collect();
-            if filtered.len() != rows.len() {
-                let _ = a
-                    .store
-                    .put_doc("aliases", revision, &json!(filtered), now());
-            }
-        }
     }
 }
 fn norm_config_name(value: &str) -> String {
@@ -2779,24 +2766,6 @@ fn validate_config(a: &App, key: &str, value: &Value) -> Option<String> {
                     return Some(format!("{field} must be an array of strings"));
                 }
             }
-            for field in ["includedSubgroups", "groupSortOrder"] {
-                for pattern in p[field]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    if pattern.contains('?')
-                        || pattern.contains('[')
-                        || pattern.contains(']')
-                        || pattern.contains('{')
-                        || pattern.contains('}')
-                        || pattern.contains("**")
-                    {
-                        return Some(format!("invalid wildcard pattern: {pattern}"));
-                    }
-                }
-            }
         }
     }
     None
@@ -2813,7 +2782,7 @@ async fn api_profiles_import_preview(
     let Some(incoming) = body["profiles"].as_array().or_else(|| body.as_array()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let (revision, current) = match a.store.get_doc("profiles") {
+    let [(revision, current), (_, groups)] = match a.store.get_docs(["profiles", "groups"]) {
         Ok(v) => v,
         Err(e) => return api_error(e),
     };
@@ -2867,7 +2836,17 @@ async fn api_profiles_import_preview(
         )
             .into_response();
     }
-    Json(json!({"revision":revision,"value":merged,"changes":changes})).into_response()
+    let groups = match crate::groups::read_groups(&groups) {
+        Ok(groups) => groups,
+        Err(error) => return api_error(error),
+    };
+    let mut value = json!(merged);
+    if let Err(message) = crate::groups::normalize_references(
+        "profiles", &mut value, &current, &mut crate::groups::GroupCodes::new(&groups),
+    ) {
+        return preset_validation_error(message);
+    }
+    Json(json!({"revision":revision,"value":value,"changes":changes})).into_response()
 }
 async fn api_profiles_import_commit(
     State(a): State<App>,
@@ -2887,12 +2866,7 @@ async fn api_profiles_import_commit(
         )
             .into_response();
     }
-    match a.store.put_doc("profiles", rev, value, now()) {
-        Ok(Ok(revision)) => Json(json!({"revision":revision,"value":value})).into_response(),
-        Ok(Err(actual)) => Json(json!({"error":"stale_revision","revision":actual}))
-            .into_response_with_status(StatusCode::CONFLICT),
-        Err(e) => api_error(e),
-    }
+    save_group_references(&a.store, "profiles", rev, value.clone())
 }
 async fn api_example_data_commit(
     State(a): State<App>,
@@ -3674,7 +3648,10 @@ async fn api_record(
             v
         })
         .collect::<Vec<_>>();
-    let docs = json!({"roster":a.store.get_doc("roster").map(|x|x.1).unwrap_or(Value::Null),"aliases":a.store.get_doc("aliases").map(|x|x.1).unwrap_or(Value::Null),"profiles":a.store.get_doc("profiles").map(|x|x.1).unwrap_or(Value::Null),"settings":a.store.get_doc("settings").map(|x|x.1).unwrap_or(Value::Null)});
+    let docs = match record_config(&a.store, true) {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
     let state = a
         .store
         .get_state(&id)
@@ -3725,7 +3702,10 @@ async fn api_record_export(
         .iter()
         .map(|e| stored_event(&id, e))
         .collect::<Vec<_>>();
-    let config = json!({"roster":a.store.get_doc("roster").map(|x|x.1).unwrap_or(Value::Null),"aliases":a.store.get_doc("aliases").map(|x|x.1).unwrap_or(Value::Null),"profiles":a.store.get_doc("profiles").map(|x|x.1).unwrap_or(Value::Null)});
+    let config = match record_config(&a.store, false) {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
     let (revision, mut state) = match a.store.get_state(&id) {
         Ok(v) => v,
         Err(e) => return api_error(e),
@@ -4232,7 +4212,10 @@ async fn api_export_records(State(a): State<App>, headers: HeaderMap) -> Respons
             .iter()
             .map(|e| stored_event(&m.instance_id, e))
             .collect();
-        let config = json!({"roster":a.store.get_doc("roster").map(|x|x.1).unwrap_or(Value::Null),"aliases":a.store.get_doc("aliases").map(|x|x.1).unwrap_or(Value::Null),"profiles":a.store.get_doc("profiles").map(|x|x.1).unwrap_or(Value::Null),"settings":a.store.get_doc("settings").map(|x|x.1).unwrap_or(Value::Null)});
+        let config = match record_config(&a.store, true) {
+            Ok(config) => config,
+            Err(error) => return api_error(error),
+        };
         let state = a
             .store
             .get_state(&m.instance_id)
@@ -4298,6 +4281,16 @@ async fn api_delete_records(
     }
     Json(json!({"deleted":deleted,"cleanupErrors":cleanup_errors})).into_response()
 }
+fn record_config(store: &Store, include_settings: bool) -> anyhow::Result<Value> {
+    let [(_, roster), (_, aliases), (_, profiles), (_, settings)] =
+        store.get_docs(["roster", "aliases", "profiles", "settings"])?;
+    let mut config = json!({"roster":roster,"aliases":aliases,"profiles":profiles});
+    if include_settings {
+        config["settings"] = settings;
+    }
+    Ok(config)
+}
+
 async fn api_export_backup(State(a): State<App>, headers: HeaderMap) -> Response {
     if let Some(r) = api_origin(&a, &headers) {
         return r;
@@ -5772,7 +5765,7 @@ fn exported_iso_session_start_and_end_times_import_as_milliseconds() {
 }
 
 #[test]
-fn profile_validation_rejects_bad_wildcards_thresholds_and_default_removal() {
+fn profile_validation_rejects_bad_thresholds_and_default_removal() {
     let store = Arc::new(
         Store::open(std::env::temp_dir().join(format!("zc-profile-validation-{}.db", now())))
             .unwrap(),
@@ -5805,11 +5798,6 @@ fn profile_validation_rejects_bad_wildcards_thresholds_and_default_removal() {
     assert!(validate_config(&app, "profiles", &renamed)
         .unwrap()
         .contains("name is locked"));
-    let mut wildcard = factory.clone();
-    wildcard[0]["includedSubgroups"] = json!(["team-**"]);
-    assert!(validate_config(&app, "profiles", &wildcard)
-        .unwrap()
-        .contains("wildcard"));
     let mut threshold = factory;
     threshold[0]["lateAfterMinutes"] = json!(0);
     assert!(validate_config(&app, "profiles", &threshold)

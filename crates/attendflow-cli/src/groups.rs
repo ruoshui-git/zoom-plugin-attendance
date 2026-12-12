@@ -57,7 +57,8 @@ pub(crate) fn validate_name(name: &str) -> Result<&str, &'static str> {
     Ok(trimmed)
 }
 
-pub(crate) fn legacy_code_flags(groups: &[RosterGroup]) -> HashSet<&str> {
+#[cfg(test)]
+fn legacy_code_flags(groups: &[RosterGroup]) -> HashSet<&str> {
     let mut counts = HashMap::new();
     for group in groups {
         *counts.entry(group.code.trim().to_lowercase()).or_insert(0) += 1;
@@ -67,6 +68,125 @@ pub(crate) fn legacy_code_flags(groups: &[RosterGroup]) -> HashSet<&str> {
         .map(|group| group.code.trim())
         .filter(|code| validate_code(code).is_err() || counts[&code.to_lowercase()] > 1)
         .collect()
+}
+
+/// Backups may carry legacy codes, but they must have unambiguous exact identities.
+pub(crate) fn read_groups(value: &Value) -> Result<Vec<RosterGroup>, String> {
+    let groups: Vec<RosterGroup> = serde_json::from_value(value.clone())
+        .map_err(|error| format!("invalid rosterGroups data: {error}"))?;
+    let mut codes = HashSet::new();
+    for group in &groups {
+        let code = group_identity(&group.code).ok_or("a group must have a non-empty code")?;
+        if !codes.insert(code) {
+            return Err(format!("duplicate group code: {code}"));
+        }
+    }
+    Ok(groups)
+}
+
+pub(crate) fn incoming_groups(body: &Value) -> Result<Vec<RosterGroup>, String> {
+    body.get("rosterGroups")
+        .map_or_else(|| Ok(Vec::new()), read_groups)
+}
+
+pub(crate) struct GroupCodes {
+    exact: HashSet<String>,
+    lowercase: HashSet<String>,
+}
+
+impl GroupCodes {
+    pub(crate) fn new(groups: &[RosterGroup]) -> Self {
+        Self {
+            exact: groups
+                .iter()
+                .map(|group| group.code.trim().to_owned())
+                .collect(),
+            lowercase: groups
+                .iter()
+                .map(|group| group.code.trim().to_lowercase())
+                .collect(),
+        }
+    }
+
+    pub(crate) fn reference(&mut self, raw: &str) -> Result<String, String> {
+        let code = raw.trim();
+        if self.exact.contains(code) {
+            return Ok(code.into());
+        }
+        let code = validate_code(raw).map_err(|error| format!("{code}: {error}"))?;
+        if !self.lowercase.insert(code.to_lowercase()) {
+            return Err(format!(
+                "group code already exists with different casing: {code}"
+            ));
+        }
+        self.exact.insert(code.into());
+        Ok(code.into())
+    }
+
+    pub(crate) fn roster_group(&mut self, raw: &str) -> Result<String, String> {
+        if group_identity(raw).is_none() {
+            Ok(String::new())
+        } else {
+            self.reference(raw)
+        }
+    }
+}
+
+/// Validate only new references and leave existing token strings and unrelated JSON fields intact.
+pub(crate) fn normalize_references(
+    key: &str,
+    value: &mut Value,
+    previous: &Value,
+    codes: &mut GroupCodes,
+) -> Result<(), String> {
+    let id = if key == "roster" { "personId" } else { "id" };
+    let previous: HashMap<_, _> = previous
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| (row[id].to_string(), row))
+        .collect();
+    for row in value.as_array_mut().into_iter().flatten() {
+        let old = previous
+            .get(&row[id].to_string())
+            .copied()
+            .unwrap_or(&Value::Null);
+        if key == "roster" {
+            if let Some(group) = row["group"]
+                .as_str()
+                .filter(|_| row["group"] != old["group"])
+            {
+                row["group"] = Value::from(codes.roster_group(group)?);
+            }
+            continue;
+        }
+        for field in PROFILE_GROUP_FIELDS {
+            let Some(patterns) = row.get_mut(field).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for pattern in patterns {
+                if old[field]
+                    .as_array()
+                    .is_some_and(|old| old.contains(pattern))
+                {
+                    continue;
+                }
+                let Some(raw) = pattern.as_str() else {
+                    continue;
+                };
+                let normalized = if raw.contains('*') {
+                    if raw.contains(',') || raw.chars().any(is_control_or_line_break) {
+                        return Err(format!("invalid wildcard pattern: {raw}"));
+                    }
+                    raw.trim().to_owned()
+                } else {
+                    codes.reference(raw)?
+                };
+                *pattern = Value::from(normalized);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Fill the groups list while leaving the source JSON and pre-existing groups intact.

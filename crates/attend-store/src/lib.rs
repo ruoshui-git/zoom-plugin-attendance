@@ -179,17 +179,25 @@ impl Store {
         })
     }
     pub fn get_doc(&self, key: &str) -> Result<(u64, Value)> {
+        Ok(self.get_docs([key])?.into_iter().next().unwrap())
+    }
+    /// Read related configuration documents from the same SQLite snapshot.
+    pub fn get_docs<const N: usize>(&self, keys: [&str; N]) -> Result<[(u64, Value); N]> {
         self.with(|c| {
-            Ok(
-                c.query_row("SELECT revision,json FROM docs WHERE key=?1", [key], |r| {
+            let tx = c.unchecked_transaction()?;
+            let mut query = tx.prepare("SELECT revision,json FROM docs WHERE key=?1")?;
+            let mut docs = std::array::from_fn(|_| (0, Value::Array(vec![])));
+            for (key, value) in keys.into_iter().zip(&mut docs) {
+                if let Some(found) = query.query_row([key], |r| {
                     Ok((
                         r.get::<_, i64>(0)? as u64,
                         serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null),
                     ))
-                })
-                .optional()?
-                .unwrap_or((0, Value::Array(vec![]))),
-            )
+                }).optional()? {
+                    *value = found;
+                }
+            }
+            Ok(docs)
         })
     }
     pub fn put_doc(
@@ -207,11 +215,21 @@ impl Store {
         docs: &[(String, u64, Value)],
         now: u64,
     ) -> Result<Result<Vec<u64>, (String, u64)>> {
+        self.put_docs_checked(docs, &[], now)
+    }
+    /// Check read dependencies without updating their values or revisions.
+    pub fn put_docs_checked(
+        &self,
+        docs: &[(String, u64, Value)],
+        dependencies: &[(&str, u64)],
+        now: u64,
+    ) -> Result<Result<Vec<u64>, (String, u64)>> {
         self.with(|c| {
             let tx=c.unchecked_transaction()?;
-            for (key,revision,_) in docs {
+            for (key, revision) in docs.iter().map(|(key, rev, _)| (key.as_str(), *rev))
+                .chain(dependencies.iter().copied()) {
                 let actual:i64=tx.query_row("SELECT revision FROM docs WHERE key=?1",[key],|r|r.get(0)).optional()?.unwrap_or(0);
-                if actual as u64 != *revision { return Ok(Err((key.clone(),actual as u64))); }
+                if actual as u64 != revision { return Ok(Err((key.to_owned(),actual as u64))); }
             }
             let mut revisions=Vec::with_capacity(docs.len());
             for (key,revision,value) in docs {
