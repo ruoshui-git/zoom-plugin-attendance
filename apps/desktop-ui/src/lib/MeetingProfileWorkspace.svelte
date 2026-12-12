@@ -8,7 +8,6 @@
   import GroupPatternEditor from "./common/GroupPatternEditor.svelte";
   import { EXAMPLE_PROFILE_EDITOR_PLACEHOLDERS } from "./example-config-data";
   import { groupIdentity, matchesGroupSearch } from "./group-label";
-  import { rebasePatterns } from "./group-management";
   import type { RosterGroup } from "./models";
   import { tick } from "svelte";
   import ImportPreviewSummary from "./common/ImportPreviewSummary.svelte";
@@ -52,11 +51,14 @@
     bulkReturn: number | undefined = undefined;
   type Snapshot = { revision: number; rows: any[] };
   const patternFields = ["includedSubgroups", "groupSortOrder"] as const;
+  type PatternField = (typeof patternFields)[number];
   const editedFields = ["name", "description", "lateAfterMinutes", "returnWindowMinutes", "meetingIds", "topicKeywords", "active"] as const;
   let draftSnapshot: Snapshot;
   let bulkSnapshot: Snapshot;
   let original: any;
-  let pickedCodes: Record<(typeof patternFields)[number], string[]>;
+  let pickedCodes: Record<PatternField, string[]>;
+  let patternConflicts: Partial<Record<PatternField, string[]>> = {};
+  let patternResets = { includedSubgroups: 0, groupSortOrder: 0 };
   let bulkError = "";
   let previewHeading: HTMLHeadingElement;
   $: changes = preview?.changes || [];
@@ -73,6 +75,7 @@
     editing = p;
     draftSnapshot = { revision, rows: profiles };
     pickedCodes = { includedSubgroups: [], groupSortOrder: [] };
+    patternConflicts = {};
     draft = p
       ? {
           ...p,
@@ -103,6 +106,22 @@
   async function put(rows: any[], expectedRevision = revision) {
     await saveConfig("profiles", rows, expectedRevision);
   }
+  const samePatterns = (a: string[], b: string[]) => a.length === b.length && a.every((token, i) => token === b[i]);
+
+  function reviewPatternConflicts(current: any) {
+    for (const field of patternFields) {
+      const latest = current[field] ?? [];
+      const edited = !samePatterns(draft[field], original[field]);
+      if ((!edited && !patternConflicts[field]) || samePatterns(latest, original[field])) continue;
+      if (edited) patternConflicts[field] = [...draft[field]];
+      draft[field] = [...latest];
+      original[field] = [...latest];
+      pickedCodes[field] = [];
+      patternResets[field] += 1;
+    }
+    return patternFields.some((field) => patternConflicts[field] !== undefined);
+  }
+
   async function save() {
     error = "";
     const { rows, revision: reviewedRevision } = reviewedProfiles(draftSnapshot);
@@ -111,6 +130,7 @@
       error = t("此考勤配置已被删除。", "This attendance profile was deleted.");
       return;
     }
+    if (current && reviewPatternConflicts(current)) return;
     const p = { ...current, id: draft.id };
     for (const field of editedFields) {
       if (!current || draft[field] !== original[field]) {
@@ -118,14 +138,13 @@
       }
     }
     for (const field of patternFields) {
-      const before = current ? original[field] : [];
       const missing = pickedCodes[field].find((token) => !groups.some((entry) => groupIdentity(entry.code) === groupIdentity(token)));
       if (missing) {
         error = t(`分组“${missing}”已不存在。请移除该分组标签并重新选择。`, `Group “${missing}” no longer exists. Remove its chip and choose a group again.`);
         return;
       }
-      if (!current || JSON.stringify(draft[field]) !== JSON.stringify(before)) {
-        p[field] = rebasePatterns(before, draft[field], current?.[field] ?? []);
+      if (!current || !samePatterns(draft[field], original[field])) {
+        p[field] = draft[field];
       }
     }
     if (!p.name.trim()) {
@@ -150,6 +169,9 @@
         reviewedRevision,
       ); open = false; toast.success(editing ? t("考勤配置已更新。", "Attendance profile updated.") : t("已新增考勤配置。", "Attendance profile added.")); });
     } catch (e: any) {
+      await tick();
+      const latest = editing && profiles.find((row) => row.id === editing.id);
+      if (latest && reviewPatternConflicts(latest)) return;
       error = e.message;
       toast.error(`${t("保存失败：", "Save failed: ")}${e.message}`);
     }
@@ -493,6 +515,18 @@
   </details>
 </section>
 <svelte:window onkeydown={closeFormOnEscape} />
+{#snippet patternReview(field: PatternField, submitted: string[] | undefined)}
+  {#if submitted}
+    <div class="pattern-review">
+      <p role="alert">{t("此分组列表已在其他窗口修改。已载入最新列表，请核对后确认。", "This group list changed in another window. Review the latest list above and confirm it before saving.")}</p>
+      <dl>
+        <dt>{t("您提交的列表", "Your submitted list")}</dt>
+        <dd>{submitted.length ? submitted.join(", ") : t("空列表", "Empty list")}</dd>
+      </dl>
+      <button type="button" onclick={() => (patternConflicts[field] = undefined)}>{t("确认已核对的列表", "Confirm reviewed list")}</button>
+    </div>
+  {/if}
+{/snippet}
 {#if open}<div class="overlay">
     <section class="slide-panel">
       <Tooltip text={t("关闭", "Close")}><button class="close" aria-label={t("关闭", "Close")} onclick={() => (open = false)}>×</button></Tooltip>
@@ -510,9 +544,10 @@
         {t("描述", "Description")}<textarea bind:value={draft.description}
         ></textarea>
       </label>
-      <GroupPatternEditor bind:values={draft.includedSubgroups} {groups} {language}
+      {#key patternResets.includedSubgroups}<GroupPatternEditor bind:values={draft.includedSubgroups} {groups} {language}
         onSelectionsChange={(tokens) => { pickedCodes.includedSubgroups = tokens; error = ""; }}
-        label={t("纳入分组", "Included subgroups")} placeholder={placeholders.includedSubgroups} />
+        label={t("纳入分组", "Included subgroups")} placeholder={placeholders.includedSubgroups} />{/key}
+      {@render patternReview("includedSubgroups", patternConflicts.includedSubgroups)}
       <label>
         {t(
           "迟到阈值（分钟，正整数）",
@@ -534,9 +569,10 @@
           "Topic keywords (comma separated)",
         )}<textarea bind:value={draft.topicKeywords}></textarea>
       </label>
-      <GroupPatternEditor bind:values={draft.groupSortOrder} {groups} {language}
+      {#key patternResets.groupSortOrder}<GroupPatternEditor bind:values={draft.groupSortOrder} {groups} {language}
         onSelectionsChange={(tokens) => { pickedCodes.groupSortOrder = tokens; error = ""; }}
-        label={t("分组排序", "Group sort order")} placeholder={placeholders.groupSortOrder} reorder />
+        label={t("分组排序", "Group sort order")} placeholder={placeholders.groupSortOrder} reorder />{/key}
+      {@render patternReview("groupSortOrder", patternConflicts.groupSortOrder)}
       <label class="check">
         <input type="checkbox" bind:checked={draft.active} />{t(
           "启用",
@@ -628,6 +664,10 @@
 {/snippet}
 
 <style>
+  .pattern-review { margin-bottom: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+  .pattern-review p, .pattern-review dl { margin: 0 0 8px; }
+  .pattern-review dt { font-weight: 650; }
+  .pattern-review dd { margin: 0; white-space: pre-wrap; }
   .profile-workspace {
     padding: 18px;
     border: 1px solid var(--line);

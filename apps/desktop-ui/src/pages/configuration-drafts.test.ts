@@ -5,7 +5,9 @@ import ConfigurationPage from "./ConfigurationPage.svelte";
 import { loadConfig, reloadGroupConfiguration } from "../lib/api";
 import { configs, configRevision, configTab, language } from "../lib/stores";
 
-const person = (personId: number, canonicalName: string, group: string) => ({ personId, canonicalName, group, pinyin: "stored", active: true });
+const person = (personId: number, canonicalName: string, group: string) => ({
+  personId, canonicalName, group, pinyin: "stored", active: true, createdAt: "2026-12-01T12:00:00Z",
+});
 const profile = (id: string, name: string) => ({
   id, name, description: "Before", includedSubgroups: [" A ", "A", "A*"], groupSortOrder: [" old, code ", " old, code "],
   lateAfterMinutes: 10, returnWindowMinutes: 8, meetingIds: ["001"], topicKeywords: [], active: true,
@@ -50,7 +52,7 @@ it("retries a stale roster edit by person ID, preserving a cascade and unrelated
   const { docs, writes, initial } = fixture("roster");
   await fireEvent.click(screen.getByText("Avery"));
   await input("Canonical name *", "Avery Edited");
-  docs.roster = { revision: 2, value: [{ ...initial.roster[1], active: false }, { ...initial.roster[0], group: "B", pinyin: "concurrent", active: false }] };
+  docs.roster = { revision: 2, value: [{ ...initial.roster[1], active: false }, { ...initial.roster[0], group: "B", pinyin: "concurrent", active: false, updatedAt: "2026-12-02T12:00:00Z" }] };
   docs.groups = { revision: 2, value: groups("B", "C", "D") };
   await click("Save");
   await screen.findByText("Data changed in another window. Please retry.");
@@ -134,7 +136,7 @@ it("does not recreate a deleted single roster target", async () => {
   expect(writes).toHaveLength(0);
 });
 
-it("rebases profile edits and token additions after 409 without reviving a renamed exact token", async () => {
+it("reviews a conflicting profile list after 409 and preserves unrelated draft edits", async () => {
   const { docs, writes, initial } = fixture("profiles");
   await fireEvent.click(screen.getByText("Class"));
   await input("Description", "Edited here");
@@ -149,16 +151,112 @@ it("rebases profile edits and token additions after 409 without reviving a renam
   docs.groups = { revision: 2, value: groups("B", "C", "D") };
   docs.profiles = { revision: 2, value: [initial.profiles[1], { ...initial.profiles[0], name: "Renamed profile", includedSubgroups: ["B", "B", "A*"], active: false }] };
   await click("Save");
-  await screen.findByText("Data changed in another window. Please retry.");
+  expect(await screen.findByText("Your submitted list")).toBeTruthy();
   await saveReady("Save");
+  await click("Save");
+  expect(screen.getByText(/^A\s*, A, A\*, NEW\*$/, { selector: "dd" })).toBeTruthy();
+  expect(writes.map((write) => write.revision)).toEqual([1]);
+  await click("Confirm reviewed list");
   await click("Save");
   expect(writes.map((write) => write.revision)).toEqual([1, 2]);
   expect(writes[1].value[0]).toEqual(initial.profiles[1]);
   expect(writes[1].value[1]).toMatchObject({
-    id: "p1", name: "Renamed profile", description: "Edited here", active: false, includedSubgroups: ["B", "B", "A*", "NEW*"],
+    id: "p1", name: "Renamed profile", description: "Edited here", active: false, includedSubgroups: ["B", "B", "A*"],
     groupSortOrder: [" old, code ", " old, code "], meetingIds: ["001"],
   });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+});
+
+it("clears picked-code metadata when conflict review replaces chips sharing the same token", async () => {
+  const { docs, writes, initial } = fixture("profiles");
+  const withOrder = (groupSortOrder: string[]) => [{ ...initial.profiles[0], groupSortOrder }, initial.profiles[1]];
+  docs.profiles = { revision: 2, value: withOrder(["A"]) };
+  await loadConfig();
+  await fireEvent.click(screen.getByText("Class"));
+  await input("Description", "Keep my edit");
+  await click("Add group sort order");
+  await click("D");
+
+  docs.profiles = { revision: 3, value: withOrder(["A", "C", "D"]) };
+  await loadConfig();
+  await click("Save");
+  expect(writes).toHaveLength(0);
+  await click("Confirm reviewed list");
+  await click("Move D up");
+  await click("Move D down");
+
+  docs.groups = { revision: 2, value: groups("A", "C", "E") };
+  docs.profiles = { revision: 4, value: withOrder(["A", "C", "E"]) };
+  await loadConfig();
+  await click("Save");
+  expect(writes[0]).toMatchObject({ revision: 4, value: [{ description: "Keep my edit", groupSortOrder: ["A", "C", "E"] }, {}] });
+});
+
+it.each(["remove", "reorder"])("does not merge a profile %s with a concurrent rename", async (operation) => {
+  const { docs, writes, initial } = fixture("profiles");
+  const list = operation === "remove" ? "includedSubgroups" : "groupSortOrder";
+  const other = list === "includedSubgroups" ? "groupSortOrder" : "includedSubgroups";
+  const edited = { ...initial.profiles[0], [list]: ["A", "B"], [other]: ["B"] };
+  docs.profiles = { revision: 2, value: [edited, initial.profiles[1]] };
+  docs.groups = { revision: 2, value: groups("A", "B", "D") };
+  await loadConfig();
+  await fireEvent.click(screen.getByText("Class"));
+  await input("Description", "Keep my edit");
+  await click(operation === "remove" ? "Remove A" : "Move B up");
+  await click(operation === "remove" ? "Add group sort order" : "Add included subgroups");
+  await click("D");
+  docs.groups = { revision: 3, value: groups("C", "B", "D") };
+  docs.profiles = { revision: 3, value: [{ ...edited, [list]: ["C", "B"] }, initial.profiles[1]] };
+  await loadConfig();
+
+  await click("Save");
+  expect(await screen.findByText("Your submitted list")).toBeTruthy();
+  expect(screen.getByText(operation === "remove" ? "B" : "B, A", { selector: "dd" })).toBeTruthy();
+  expect(button("Remove C")).toBeTruthy();
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Description").value).toBe("Keep my edit");
+  await click("Save");
+  expect(writes).toHaveLength(0);
+  if (operation === "remove") await click("Remove C");
+  else await click("Move B up");
+  await click("Confirm reviewed list");
+  await click("Save");
+  expect(writes[0]).toMatchObject({ revision: 3, value: [{ description: "Keep my edit", [list]: operation === "remove" ? ["B"] : ["B", "C"], [other]: ["B", "D"] }, {}] });
+});
+
+it.each(["single", "open bulk", "selected bulk"])("blocks a recycled highest roster ID in the %s editor", async (editor) => {
+  const { docs, writes, initial } = fixture("roster");
+  if (editor === "single") {
+    await fireEvent.click(screen.getByText("Blair"));
+    await input("Canonical name *", "Edited Blair");
+  } else {
+    await click("Bulk Select");
+    await click("Select all filtered");
+    if (editor === "open bulk") await click("Bulk edit");
+  }
+
+  docs.roster = { revision: 2, value: [initial.roster[0]] };
+  // The next add allocates the highest ID again, even when the new person shares the old name.
+  const replacement = { ...person(2, "Blair", "C"), createdAt: "2026-12-02T12:00:00Z" };
+  docs.roster = { revision: 3, value: [initial.roster[0], replacement] };
+  await loadConfig();
+  if (editor !== "single") {
+    if (editor === "selected bulk") await click("Bulk edit");
+    await click("Group code, Keep current");
+    await click("D");
+  }
+
+  const submit = editor === "single" ? "Save" : "Apply";
+  await click(submit);
+  expect(await screen.findByText(editor === "single" ? /Reopen the roster entry/ : /Select the new entries again/, { selector: ".slide-panel .error" })).toBeTruthy();
+  expect(writes).toHaveLength(0);
+  await click(submit);
+  if (editor !== "single") {
+    expect(writes[0]).toMatchObject({ revision: 3, value: [{ personId: 1, group: "D" }, replacement] });
+  } else {
+    expect(writes).toHaveLength(0);
+    expect(screen.getByLabelText<HTMLInputElement>("Canonical name *").value).toBe("Edited Blair");
+  }
+  expect(docs.roster.value[1]).toEqual(replacement);
 });
 
 it("requires a removed profile selection to be replaced after refresh before the first Save", async () => {

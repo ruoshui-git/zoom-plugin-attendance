@@ -15,7 +15,14 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const toastTexts = () => get(toast).map((item: any) => `${item.type}:${item.message}`);
 
 describe("action feedback (busy states and toasts)", () => {
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); toast.clear(); });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    toast.clear();
+    stores.configs.set({});
+    stores.configRevision.set({});
+    stores.settings.set({});
+  });
 
   it.each([
     { language: "en", revoked: false, confirmation: /on this computer.*attendance records/i, message: /Signed out on this computer/, action: "Open Zoom Added Apps" },
@@ -68,6 +75,9 @@ describe("action feedback (busy states and toasts)", () => {
     await fireEvent.click(save);
     await fireEvent.click(screen.getByRole("button", { name: /Saving…|Save/ }));
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).value[0]).toMatchObject({
+      createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    });
     expect((screen.getByRole("button", { name: "Saving…" }) as HTMLButtonElement).disabled).toBe(true);
     release(new Response(JSON.stringify({ revision: 1, value: [{ personId: 1, canonicalName: "Ada Lovelace" }] }), { status: 200 }));
     await flush(); await flush();

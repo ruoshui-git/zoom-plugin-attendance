@@ -41,10 +41,11 @@
   let form: any = null;
   let editing = -1;
   let rosterGroupPicked = false;
-  type RosterSnapshot = { revision: number; rows: RosterPerson[] };
   type RosterFields = Pick<RosterPerson, "canonicalName" | "pinyin" | "active" | "group">;
-  let rosterDraft: RosterSnapshot & { original: RosterFields; personId?: number };
-  let bulkDraft: RosterSnapshot & { ids: (number | string)[] };
+  type PersonIdentity = Pick<RosterPerson, "canonicalName" | "createdAt">;
+  const selectedRoster = new Map<number, PersonIdentity>();
+  let rosterDraft: { original: RosterFields & PersonIdentity; personId?: number; replaced: boolean };
+  let bulkDraft: { ids: (number | string)[]; people: Map<number, PersonIdentity> };
   let autoPinyin = true;
   let error = "";
   let bulkOpen = false,
@@ -90,6 +91,21 @@
   }
   const rowKey = (r: any) =>
     tab === "roster" ? r.personId : (r.id ?? (r.zoomName || r.alias));
+  function selectRows(rows: any[]) {
+    selected = rows.map(rowKey);
+    selectedRoster.clear();
+    if (tab === "roster") {
+      for (const row of rows) selectedRoster.set(row.personId, row);
+    }
+  }
+  function toggleSelected(row: any, checked: boolean) {
+    const id = rowKey(row);
+    selected = checked ? [...selected, id] : selected.filter((key) => key !== id);
+    if (tab === "roster") {
+      if (checked) selectedRoster.set(row.personId, row);
+      else selectedRoster.delete(row.personId);
+    }
+  }
   $: data = (tab === "roster" ? roster : aliases)
     .filter((x: any) => {
       const term = normalizeSearchName(combinedSearch);
@@ -161,7 +177,7 @@
       rosterGroupPicked = false;
       autoPinyin = !form.pinyin?.trim();
       if (autoPinyin) form.pinyin = buildPinyin(form.canonicalName.trim());
-      rosterDraft = { revision: rosterRevision, rows: roster, original: { ...form }, personId: item?.personId };
+      rosterDraft = { original: { ...form }, personId: item?.personId, replaced: false };
     }
     error = "";
   }
@@ -169,8 +185,13 @@
     form.canonicalName = (event.currentTarget as HTMLInputElement).value;
     if (autoPinyin) form.pinyin = buildPinyin(form.canonicalName.trim());
   }
-  function reviewedRoster(snapshot: RosterSnapshot): RosterSnapshot {
-    return rosterRevision === snapshot.revision && roster === snapshot.rows ? snapshot : { revision: rosterRevision, rows: roster };
+  function samePerson(original: PersonIdentity, current: PersonIdentity) {
+    return original.canonicalName.trim() === current.canonicalName.trim() && (original.createdAt || "") === (current.createdAt || "");
+  }
+  function checkRosterTarget(current: RosterPerson | undefined) {
+    if (current && !samePerson(rosterDraft.original, current)) rosterDraft.replaced = true;
+    if (rosterDraft.replaced) throw Error(t("此人员已被替换或更名。请重新打开花名册条目。", "This person was replaced or renamed. Reopen the roster entry to review it."));
+    if (!current) throw Error(t("此人员已被删除。", "This person was deleted."));
   }
   function checkGroupSelection(group: string | null) {
     const code = groupIdentity(group);
@@ -179,10 +200,11 @@
     }
   }
   async function submitRoster() {
-    const { rows, revision } = reviewedRoster(rosterDraft);
+    const rows = roster;
+    const revision = rosterRevision;
     const { original, personId } = rosterDraft;
     const current = personId === undefined ? undefined : rows.find((row) => row.personId === personId);
-    if (personId !== undefined && !current) throw Error(t("此人员已被删除。", "This person was deleted."));
+    if (personId !== undefined) checkRosterTarget(current);
     const patch: Partial<RosterFields> = {};
     if (!current || form.canonicalName !== original.canonicalName) {
       const name = form.canonicalName.trim();
@@ -198,11 +220,13 @@
     if (changedGroup) {
       patch.group = groupIdentity(form.group);
     }
+    const now = new Date().toISOString();
     const updated = {
       ...current,
       ...patch,
       personId: personId ?? Math.max(0, ...rows.map((row) => row.personId || 0)) + 1,
-      updatedAt: new Date().toISOString(),
+      ...(!current ? { createdAt: now } : {}),
+      updatedAt: now,
     };
     await save("roster", current ? rows.map((row) => row.personId === personId ? updated : row) : [...rows, updated], revision);
   }
@@ -258,12 +282,10 @@
     )
       return;
     try {
-      await runBusy(`config-${tab}-delete`, async () => { if (isRoster)
-        await save(
-          "roster",
-          roster.filter((x: any) => x.personId !== item.personId),
-          rosterRevision,
-        );
+      await runBusy(`config-${tab}-delete`, async () => { if (isRoster) {
+        checkRosterTarget(roster.find((row) => row.personId === rosterDraft.personId));
+        await save("roster", roster.filter((row) => row.personId !== rosterDraft.personId), rosterRevision);
+      }
       else
         await save(
           "aliases",
@@ -283,7 +305,7 @@
     bulkActive = "";
     bulkPerson = "";
     bulkNotes = "";
-    bulkDraft = { revision: rosterRevision, rows: roster, ids: [...selected] };
+    bulkDraft = { ids: [...selected], people: new Map(selectedRoster) };
     bulkOpen = true;
   }
   async function applyBulk() {
@@ -294,11 +316,21 @@
         const ids = isRoster ? bulkDraft.ids : selected;
         if (!ids.length) return;
         if (isRoster) {
-          const { rows, revision } = reviewedRoster(bulkDraft);
-          const missing = ids.filter((id) => !rows.some((row) => row.personId === id));
-          if (missing.length) {
-            selected = selected.filter((id) => !missing.includes(id));
-            bulkDraft = { rows, revision, ids: ids.filter((id) => !missing.includes(id)) };
+          const rows = roster;
+          const revision = rosterRevision;
+          const current = new Map(rows.map((row) => [row.personId, row]));
+          const missing = ids.filter((id) => !current.has(Number(id)));
+          const replaced = ids.filter((id) => {
+            const before = bulkDraft.people.get(Number(id));
+            const after = current.get(Number(id));
+            return after && (!before || !samePerson(before, after));
+          });
+          const removed = new Set([...missing, ...replaced]);
+          if (removed.size) {
+            selected = selected.filter((id) => !removed.has(id));
+            for (const id of removed) selectedRoster.delete(Number(id));
+            bulkDraft.ids = ids.filter((id) => !removed.has(id));
+            if (replaced.length) throw Error(t(`所选人员已变更（${[...removed].join(", ")}）。请核对剩余人员。若要编辑新条目，请重新选择。`, `Selected people changed (${[...removed].join(", ")}). Review the remaining selection. Select the new entries again to edit them.`));
             throw Error(t(`所选人员已被删除（${missing.join(", ")}）。请查看剩余选择。`, `Selected people were deleted (${missing.join(", ")}). Review the remaining selection.`));
           }
           checkGroupSelection(bulkGroup);
@@ -350,7 +382,7 @@
           aliases.filter((x: any) => !selected.includes(rowKey(x))),
           aliasesRevision,
         );
-      selected = [];
+      selectRows([]);
       toast.success(tab === "roster" ? t(`已删除 ${count} 位花名册人员，并级联删除 ${cascadeCount} 条昵称匹配。`, `Deleted ${count} roster row(s) and ${cascadeCount} linked name match(es).`) : t(`已删除 ${count} 条名称匹配。`, `Deleted ${count} name match(es).`)); });
     } catch (e: any) {
       error = e.message;
@@ -468,7 +500,7 @@
       placeholder={t("搜索姓名、拼音、编号或分组", "Search name, pinyin, ID or group")} /></div>
   {/if}
   {#if bulkMode}<div class="toolbar">
-      <button onclick={() => (selected = data.map((x: any) => rowKey(x)))}>
+      <button onclick={() => selectRows(data)}>
         {t("全选筛选结果", "Select all filtered")}
       </button><button onclick={bulkEdit} disabled={!selected.length}>
         {t("批量编辑", "Bulk edit")}
@@ -485,7 +517,7 @@
         {exporting ? t("导出中…", "Exporting…") : t("导出所选", "Export selected")}
       </button><button
         onclick={() => {
-          selected = [];
+          selectRows([]);
           bulkMode = false;
         }}
       >
@@ -564,10 +596,7 @@
                 <input
                   type="checkbox"
                   checked={selected.includes(rowKey(item))}
-                  onchange={(e) =>
-                    (selected = e.currentTarget.checked
-                      ? [...selected, rowKey(item)]
-                      : selected.filter((x) => x !== rowKey(item)))}
+                  onchange={(e) => toggleSelected(item, e.currentTarget.checked)}
                 />
               </td>{/if}{#if tab === "roster"}<td>{item.personId}</td><td
                 title={item.canonicalName}

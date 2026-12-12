@@ -57,14 +57,38 @@
     get("/api/zoom")
       .then((value) => zoom.set(value))
       .catch(() => {});
-    const ws = new WebSocket(`ws://${location.host}/bridge`);
-    ws.onopen = () => {
-      connected.set(true);
-      ws.send(JSON.stringify({ type: "subscribe" }));
-    };
-    ws.onclose = () => connected.set(false);
-    ws.onerror = () => connected.set(false);
-    ws.onmessage = (event) => {
+    const initialReconnectDelay = 250;
+    const maxReconnectDelay = 4_000;
+    let reconnectDelay = initialReconnectDelay;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let socket: WebSocket | undefined;
+    function connectBridge() {
+      const ws = new WebSocket(`ws://${location.host}/bridge`);
+      socket = ws;
+      function disconnected() {
+        if (socket !== ws) return;
+        socket = undefined;
+        connected.set(false);
+        reconnectTimer = setTimeout(connectBridge, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, maxReconnectDelay);
+      }
+      ws.onopen = () => {
+        if (socket !== ws) return;
+        connected.set(true);
+        reconnectDelay = initialReconnectDelay;
+        ws.send(JSON.stringify({ type: "subscribe" }));
+      };
+      ws.onclose = disconnected;
+      ws.onerror = () => {
+        if (socket !== ws) return;
+        disconnected();
+        ws.close();
+      };
+      ws.onmessage = (event) => {
+        if (socket === ws) receiveBridgeMessage(event);
+      };
+    }
+    function receiveBridgeMessage(event: MessageEvent) {
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
       if (!message || typeof message !== "object") return;
@@ -92,11 +116,18 @@
       if (message.type === "record_updated" && $viewedMeeting?.instanceId === message.instanceId) {
         refreshViewedRecord(message.instanceId);
       }
-    };
+    }
+    connectBridge();
     refresh();
     loadConfig();
     loadWindowState();
-    return () => ws.close();
+    return () => {
+      clearTimeout(reconnectTimer);
+      const ws = socket;
+      socket = undefined;
+      ws?.close();
+      connected.set(false);
+    };
   });
 </script>
 
