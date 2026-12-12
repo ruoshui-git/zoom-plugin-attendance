@@ -44,12 +44,13 @@ describe("SettingsPage configuration preset", () => {
       rosterPeople: [{ personId: 1, canonicalName: "Test Person" }],
       aliasMappings: [],
       attendanceProfiles: [],
+      rosterGroups: [{ code: "A", name: "Arts" }],
     };
-    const revisions = { roster: 2, aliases: 3, profiles: 4 };
+    const revisions = { roster: 2, aliases: 3, profiles: 4, groups: 7 };
     const endpoint = "/api/import/attendflow-backup";
     const fetchMock = vi.fn((path: string, _options?: RequestInit) => Promise.resolve(Response.json(
       path === `${endpoint}/preview`
-        ? { current: { roster: 5, aliases: 0, profiles: 1 }, incoming: { roster: 1, aliases: 0, profiles: 0 }, revisions }
+        ? { current: { roster: 5, aliases: 0, profiles: 1, groups: 3 }, incoming: { roster: 1, aliases: 0, profiles: 0, groups: 1 }, revisions }
         : path === "/api/meetings" ? [] : { revision: 4, value: [] },
     )));
     vi.stubGlobal("fetch", fetchMock);
@@ -65,6 +66,7 @@ describe("SettingsPage configuration preset", () => {
     const apply = await screen.findByRole("button", { name: "Apply Preset" });
     const rosterRow = screen.getByRole("row", { name: "Roster 5 1" });
     expect(within(rosterRow).getByRole("rowheader", { name: "Roster" })).toBeTruthy();
+    expect(screen.getByRole("row", { name: "Groups 3 1" })).toBeTruthy();
     const request = (index: number) => {
       const [url, options] = fetchMock.mock.calls[index];
       return [url, JSON.parse(String(options?.body))];

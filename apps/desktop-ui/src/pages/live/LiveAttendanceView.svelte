@@ -14,7 +14,7 @@
   import NameMatchingPanel from "../../lib/NameMatchingPanel.svelte";
   import { statusLabel, statusStyle, compactStatusLabel } from "../../lib/status-style";
   import { getDecisionActionLabel, getParticipantLocationLabel } from "../../lib/session-labels";
-  import { groupLabel } from "../../lib/group-label";
+  import GroupCode from "../../lib/common/GroupCode.svelte";
   import { toast } from "../../lib/toast";
   import { eventMatchesSearch } from "../../lib/event-search";
   import { busyKeys, runBusy } from "../../lib/busy";
@@ -131,7 +131,7 @@
 {#if view === "status"}
   <section class="status-view">
     {#if showSummary}<div class="summary-row"><SortableFilterStack items={statItems} active={activeFilter} onSelect={(id) => activeFilter = activeFilter === id ? '' : id} /><div class="mode-switch" aria-label={t("考勤模式", "Attendance mode")}><button class:chosen={mode === 'generic'} onclick={() => onModeChange('generic')}>{t("普通模式", "Generic")}</button><button class:chosen={mode === 'roster'} onclick={() => onModeChange('roster')}>{t("花名册", "Roster")}</button></div></div>{/if}
-    <AttendanceFilterPanel bind:this={attendanceFilterPanel} cameraBasis="now" generatePinyin rows={rows} roster={configs.roster || []} configGroups={[]} profile={settingsProfile} {mode} {language} initiallyOpen={!$settings.filterDefaultsClosed} {activeFilter} onSortChange={(value) => attendanceSort = value} onActiveFilterChange={(value) => activeFilter = value} onRows={(value) => filteredRows = value} />
+    <AttendanceFilterPanel bind:this={attendanceFilterPanel} cameraBasis="now" generatePinyin rows={rows} roster={configs.roster || []} configGroups={configs.groups || []} profile={settingsProfile} {mode} {language} initiallyOpen={!$settings.filterDefaultsClosed} {activeFilter} onSortChange={(value) => attendanceSort = value} onActiveFilterChange={(value) => activeFilter = value} onRows={(value) => filteredRows = value} />
     {#if simultaneousDuplicates.length}<div class="duplicate-warning"><strong>{t("⚠ 重复姓名：", "⚠ Duplicate names:")}</strong><span>{simultaneousDuplicates.map((duplicate) => `${duplicate.name} (${duplicate.count}${t("人", " people")})`).join("、")}</span><span class="duplicate-note">{t("检测到同名参与者，考勤匹配可能不准确。", "Duplicate names detected. Attendance matching may be inaccurate.")}</span></div>{/if}
     <div class="media-tools"><span class="camera-off" title={t("在会且摄像头关闭的人数", "People in the meeting with their camera off")}>{t("摄像头关闭", "Camera off")} <b>{cameraOffCount(users)}</b></span><!-- svelte-ignore a11y_no_noninteractive_element_interactions --><div class="columns-picker" role="group" onkeydown={columnsKeydown}><button type="button" aria-expanded={columnsOpen} onclick={() => columnsOpen = !columnsOpen}>{t("列", "Columns")}</button>{#if columnsOpen}<div class="columns-popover">{#each hideableColumns.filter((id) => id !== "group" || rosterMode) as id}<label><input type="checkbox" checked={!hiddenColumns.includes(id)} onchange={(event) => setColumnVisible(id, event.currentTarget.checked)} />{t(({status:"状态",location:"位置",group:"分组",firstJoin:"首次加入",lastSeen:"最后进入/退出",minutes:"在线分钟",camera:"摄像头",mic:"麦克风"} as any)[id], ({status:"Status",location:"Location",group:"Group",firstJoin:"First join",lastSeen:"Last entry/exit",minutes:"Minutes Present",camera:"Camera",mic:"Mic"} as any)[id])}</label>{/each}</div>{/if}</div></div>
     {#snippet sortHeader(key: AttendanceSortKey, label: string)}
@@ -154,7 +154,7 @@
     </tr></thead><tbody>{#each filteredRows as r, i}<tr class={`status-${r.currentStatus}`}><td class="sticky-number">{i+1}</td><td class="participant-name sticky-name"><span class="cell-clip name-clip">{#if rosterMode}{#if r.isExpected === false}<span role="img" aria-label={t("范围外参会者", "Unexpected roster participant")} title={t("⚠️ 范围外参会者：此成员已匹配到花名册，但其分组不在当前考勤配置的包含范围内。", "⚠️ Unexpected participant: matched to the roster, but their group is outside the current attendance profile.")}>⚠️</span>{/if}<b>{r.canonicalName || t("未匹配", "Unmatched")}</b>{#if r.zoomName && r.canonicalName && r.zoomName !== r.canonicalName} ({r.zoomName}){/if}{#if r.sharedName}<small>{t("疑似重名或共用账号名", "Possible Duplicate or Shared Name")}</small>{/if}{:else}<b>{duplicateName(r)}</b>{/if}</span></td>
       {#if visibleColumns.includes("status")}<td title={compact ? rowStatusTags(r).map((tag) => statusLabel(tag, language)).join(" · ") : undefined}><div class="badges">{#each (compact ? rowStatusTags(r).slice(0, 2) : rowStatusTags(r)) as tag}<StatusBadge status={tag} label={compact ? compactStatusLabel(tag, language) : statusLabel(tag, language)} />{/each}{#if compact && rowStatusTags(r).length > 2}<span class="more-tags">+{rowStatusTags(r).length - 2}</span>{/if}{#if r.matchStatus === "unmatched" || r.matchStatus === "guest"}<StatusBadge label={getMatchStatusLabel(r.matchStatus, language as any)} />{/if}</div></td>{/if}
       {#if visibleColumns.includes("location")}<td data-col="location">{#if r.currentLocation === "waiting-room"}<span class="waiting-pill">{getParticipantLocationLabel(r.currentLocation, language as any)}</span>{:else}{getParticipantLocationLabel(r.currentLocation, language as any) || "—"}{/if}</td>{/if}
-      {#if visibleColumns.includes("group")}<td class="group-cell" title={groupLabel(r.group, language)}>{groupLabel(r.group, language)}</td>{/if}
+      {#if visibleColumns.includes("group")}<td class="group-cell"><GroupCode code={r.group} groups={configs.groups || []} {language} /></td>{/if}
       {#if visibleColumns.includes("firstJoin")}<td>{r.firstJoinAt ? timeOnly(r.firstJoinAt) : "—"}</td>{/if}{#if visibleColumns.includes("lastSeen")}<td>{r.lastSeenAt ? timeOnly(r.lastSeenAt) : "—"}</td>{/if}{#if visibleColumns.includes("minutes")}<td>{Math.round(r.totalPresenceMinutes || 0)}</td>{/if}
       {#if visibleColumns.includes("camera")}<td class="media-cell">{#if r.isCurrentlyPresent && r.media?.videoOn != null}<i class="cam-dot" class:on={r.media.videoOn} role="img" aria-label={`${t("当前摄像头", "Camera now")}: ${cameraStateLabel(r.media.videoOn, language)}`}></i>{/if}{cameraCell(r, language).text}</td>{/if}
       {#if visibleColumns.includes("mic")}<td data-col="mic" class="media-cell">{micCell(r, language)}{#if audioMarker(r, language)}<span class="audio-marker">{audioMarker(r, language)}</span>{/if}</td>{/if}
@@ -173,6 +173,22 @@
       <article><small>{t("开始时间", "Start time")}</small><b>{meetingStart ? dateTime(meetingStart) : "—"}</b></article>
     </div>
     <h2>{t("自动考勤设置", "Auto Attendance Settings")}</h2>
+    {#if rosterMode}
+      <div class="setting-cards">
+        <article><small>{tLocal("包含分组", "Included groups")}</small><div class="badges">
+          {#each record.record?.selectedIncludedSubgroups ?? settingsProfile?.includedSubgroups ?? [] as token}
+            <GroupCode code={token} groups={configs.groups || []} {language} pattern chip />
+          {:else}{tLocal("全部", "All")}{/each}
+        </div></article>
+        {#if (record.record?.selectedGroupSortOrder ?? settingsProfile?.groupSortOrder)?.length}
+          <article><small>{tLocal("分组排序", "Group sort order")}</small><div class="badges">
+            {#each record.record?.selectedGroupSortOrder ?? settingsProfile.groupSortOrder as token}
+              <GroupCode code={token} groups={configs.groups || []} {language} pattern chip />
+            {/each}
+          </div></article>
+        {/if}
+      </div>
+    {/if}
     <div class="info-form">
       <label>{t("考勤配置", "Attendance Profile")}<select value={stagedProfileId} onchange={(e) => changeInfoProfile(e.currentTarget.value)}>{#each (configs.profiles || []).filter((p: any) => p.active) as p}<option value={p.id}>{p.name}</option>{/each}</select><small>{t("切换配置时，会同时更新迟到和返回设置。", "Changing the profile also updates the late and return settings.")}</small></label>
       <label>{t("迟到判定", "Late Rule")}<input type="number" min="-60" max="120" bind:value={stagedLate} oninput={() => infoEdited = true} /><small>{lateRule}</small></label>

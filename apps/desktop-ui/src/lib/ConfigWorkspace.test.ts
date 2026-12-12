@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, cleanup } from "@testing-library/svelte";
+import { fireEvent, render, screen, cleanup, waitFor } from "@testing-library/svelte";
 import ConfigWorkspace from "./ConfigWorkspace.svelte";
 
 describe("configuration import preview component", () => {
@@ -103,7 +103,7 @@ describe("configuration import preview component", () => {
     await fireEvent.click(screen.getByText("Select all filtered"));
     await fireEvent.click(screen.getByText("Bulk edit"));
     expect(screen.getByText("Bulk edit · 1")).toBeTruthy();
-    expect(screen.getByLabelText("Group (blank keeps current)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Group, Keep current" })).toBeTruthy();
     expect(screen.getByLabelText("Active status")).toBeTruthy();
   });
 
@@ -139,11 +139,13 @@ describe("configuration import preview component", () => {
     await fireEvent.input(name, { target: { value: "张伟文" } });
     expect(pinyin.value).toBe("Will Chang");
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.filter(([, request]) => request?.method === "PUT")).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledWith("/api/config/roster", expect.objectContaining({
       method: "PUT",
       body: expect.stringContaining('"pinyin":"Will Chang"'),
     }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/config/groups"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
   });
 
   it("assigns a nickname by typing pinyin and choosing with the keyboard", async () => {
