@@ -9,7 +9,7 @@ pub(crate) struct RosterGroup {
 }
 
 pub(crate) const PROFILE_GROUP_FIELDS: [&str; 2] = ["includedSubgroups", "groupSortOrder"];
-const UNGROUPED: &str = "__UNGROUPED__";
+pub(crate) const UNGROUPED: &str = "__UNGROUPED__";
 
 pub(crate) fn group_identity(code: &str) -> Option<&str> {
     let code = code.trim();
@@ -20,7 +20,7 @@ pub(crate) fn exact_pattern_code(pattern: &str) -> Option<&str> {
     group_identity(pattern).filter(|code| !code.contains('*'))
 }
 
-pub(crate) fn is_clear_token(code: &str) -> bool {
+fn is_clear_token(code: &str) -> bool {
     matches!(
         code.trim().to_lowercase().as_str(),
         "__ungrouped__" | "未分组" | "ungrouped"
@@ -133,6 +133,17 @@ impl GroupCodes {
             Ok(String::new())
         } else {
             self.reference(raw)
+        }
+    }
+
+    pub(crate) fn roster_csv_group(&mut self, raw: &str) -> Result<Option<String>, String> {
+        let code = raw.trim();
+        if code.is_empty() {
+            Ok(None)
+        } else if is_clear_token(code) && !self.exact.contains(code) {
+            Ok(Some(String::new()))
+        } else {
+            self.reference(raw).map(Some)
         }
     }
 }

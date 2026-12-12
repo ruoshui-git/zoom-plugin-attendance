@@ -733,12 +733,13 @@ async fn roster_csv_blank_preserves_groups_and_explicit_tokens_clear_them() {
             {"personId":2,"canonicalName":"Two","group":"A"},
             {"personId":3,"canonicalName":"Three","group":"A"},
             {"personId":4,"canonicalName":"Four","group":"A"},
-            {"personId":5,"canonicalName":"Five","group":"旧，组"}
+            {"personId":5,"canonicalName":"Five","group":"旧，组"},
+            {"personId":8,"canonicalName":"Eight","group":" Ungrouped "}
         ]),
     );
     migrate_groups(&app.store).unwrap();
     let api = api(&app);
-    let csv = "id，姓名，分组\n1,,\n2,,__UNGROUPED__\n3,,未分组\n4,,Ungrouped\n5,,\"旧，组\"\n6,Six,New\n7,Seven,invalid;code";
+    let csv = "id，姓名，分组\n1,,\n2,,__UNGROUPED__\n3,,未分组\n4,,uNgRoUpEd\n5,,\"旧，组\"\n6,Six,New\n7,Seven,invalid;code\n8,,  Ungrouped  ";
     let (status, preview) = call_json(
         &api,
         "POST",
@@ -754,13 +755,96 @@ async fn roster_csv_blank_preserves_groups_and_explicit_tokens_clear_them() {
         assert_eq!(preview["value"][n]["group"], "");
     }
     assert_eq!(preview["value"][4]["group"], "旧，组");
+    assert_eq!(preview["value"][5]["group"], "Ungrouped");
     assert_eq!(
         call_json(&api, "POST", "/api/config/roster/import/commit", preview)
             .await
             .0,
         StatusCode::OK
     );
-    assert_eq!(docs(&app.store)[0].1[3]["code"], "New");
+    assert_eq!(docs(&app.store)[0].1[4]["code"], "New");
+}
+
+#[tokio::test]
+async fn roster_csv_export_round_trips_ungrouped_and_legacy_assignments() {
+    for (language, localized, header) in [
+        ("en", "Ungrouped", "id,canonicalName,pinyin,group,active,delete"),
+        ("zh-TW", "未分组", "id,姓名,拼音,分组,启用,删除"),
+    ] {
+        for collision in [false, true] {
+            let (app, _) = deletion_test_app(&format!("rg-roster-export-{language}-{collision}"));
+            let mut roster = json!([
+                {"personId":1,"canonicalName":"Missing"},
+                {"personId":2,"canonicalName":"Empty","group":""},
+                {"personId":3,"canonicalName":"Whitespace","group":"  "},
+                {"personId":4,"canonicalName":"Sentinel","group":" __UNGROUPED__ "},
+                {"personId":5,"canonicalName":"旧，名","pinyin":"quoted\"\nASCII,","group":"旧，组","active":false},
+                {"personId":6,"canonicalName":"Legacy case","group":"UNGROUPED"}
+            ]);
+            if collision {
+                roster.as_array_mut().unwrap().extend([
+                    json!({"personId":7,"canonicalName":"Legacy EN","group":" Ungrouped "}),
+                    json!({"personId":8,"canonicalName":"Legacy ZH","group":" 未分组 "}),
+                ]);
+            }
+            put(&app.store, "roster", &roster);
+            migrate_groups(&app.store).unwrap();
+            let api = api(&app);
+            let uri = format!("/api/config/roster/export?language={language}");
+            let response = api
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let csv = std::str::from_utf8(&bytes).unwrap();
+            assert!(csv.starts_with(&format!("\u{feff}{header}\r\n")));
+            let clear = if collision { "__UNGROUPED__" } else { localized };
+            for (id, name) in ["Missing", "Empty", "Whitespace", "Sentinel"].iter().enumerate() {
+                assert!(csv.contains(&format!("{},{name},,{clear},true,\r\n", id + 1)));
+            }
+            assert!(csv.contains("5,\"旧，名\",\"quoted\"\"\nASCII,\",\"旧，组\",false,\r\n"));
+
+            let mut changed = roster.clone();
+            for person in changed.as_array_mut().unwrap() {
+                person["group"] = json!("Before");
+                person["canonicalName"] = json!(format!("Changed {}", person["personId"]));
+                person["pinyin"] = json!("changed");
+                person["active"] = json!(true);
+            }
+            put(&app.store, "roster", &changed);
+            migrate_groups(&app.store).unwrap();
+            let (status, plan) = call_json(
+                &api,
+                "POST",
+                "/api/config/roster/import/preview",
+                json!({"csvBytes":bytes.as_ref()}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let mut expected = vec!["", "", "", "", "旧，组", "UNGROUPED"];
+            if collision {
+                expected.extend(["Ungrouped", "未分组"]);
+            }
+            let changes = plan["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), expected.len());
+            for (change, group) in changes.iter().zip(&expected) {
+                assert_eq!(change["action"], "Update");
+                assert_eq!(change["after"]["group"], *group);
+            }
+            assert_eq!(
+                call_json(&api, "POST", "/api/config/roster/import/commit", plan).await.0,
+                StatusCode::OK
+            );
+            let saved = docs(&app.store)[1].1.clone();
+            let saved = saved.as_array().unwrap();
+            for (person, group) in saved.iter().zip(expected) {
+                assert_eq!(person["group"], group);
+            }
+            assert_eq!(saved[4], roster[4]);
+        }
+    }
 }
 
 #[tokio::test]

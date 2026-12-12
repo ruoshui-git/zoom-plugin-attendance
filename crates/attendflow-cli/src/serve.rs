@@ -32,8 +32,8 @@ use zoom_bridge::{Event, Participant, Session};
 use crate::config::Config;
 use crate::connection::{classify_start_error, ZoomLink, ZoomState, ZoomStatus};
 use crate::groups::{
-    ensure_groups, incoming_groups, is_clear_token, normalize_references, read_groups,
-    validate_code, GroupCodes,
+    ensure_groups, group_identity, incoming_groups, normalize_references, read_groups,
+    validate_code, GroupCodes, UNGROUPED,
 };
 use crate::{open_browser, start_session_with_tokens};
 use crate::window_state::{self, Mode, Rect, WindowState};
@@ -3110,8 +3110,8 @@ fn config_csv(body: &Value) -> Result<String, &'static str> {
         _ => Err("supply csv or csvBytes"),
     }
 }
-fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
+fn csv_escape(s: &str, quote_fullwidth_comma: bool) -> String {
+    if s.contains([',', '"', '\n', '\r']) || (quote_fullwidth_comma && s.contains('，')) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.into()
@@ -3142,12 +3142,28 @@ fn bool_csv(v: &Value) -> &'static str {
     }
 }
 fn config_export_csv(a: &App, key: &str, zh: bool, selected: &[String]) -> Result<String, String> {
-    let rows = a.store.get_doc(key).map_err(|e| e.to_string())?.1;
+    let (rows, ungrouped) = if key == "roster" {
+        let [(_, roster), (_, groups)] = a
+            .store
+            .get_docs(["roster", "groups"])
+            .map_err(|e| e.to_string())?;
+        let localized = if zh { "未分组" } else { "Ungrouped" };
+        let collision = read_groups(&groups)?
+            .iter()
+            .any(|group| group.code.trim() == localized);
+        (roster, if collision { UNGROUPED } else { localized })
+    } else {
+        (a.store.get_doc(key).map_err(|e| e.to_string())?.1, "")
+    };
     if key == "groups" {
         let groups = read_groups(&rows)?;
         let mut out = String::from(if zh { "\u{feff}分组代码,分组名称\r\n" } else { "\u{feff}code,name\r\n" });
         for group in groups {
-            out.push_str(&format!("{},{}\r\n", csv_escape(&group.code), csv_escape(&group.name)));
+            out.push_str(&format!(
+                "{},{}\r\n",
+                csv_escape(&group.code, false),
+                csv_escape(&group.name, false)
+            ));
         }
         return Ok(out);
     }
@@ -3203,7 +3219,11 @@ fn config_export_csv(a: &App, key: &str, zh: bool, selected: &[String]) -> Resul
                 id.to_string(),
                 item["canonicalName"].as_str().unwrap_or("").into(),
                 item["pinyin"].as_str().unwrap_or("").into(),
-                item["group"].as_str().unwrap_or("").into(),
+                item["group"]
+                    .as_str()
+                    .filter(|code| group_identity(code).is_some())
+                    .unwrap_or(ungrouped)
+                    .into(),
                 bool_csv(&item["active"]).into(),
                 String::new(),
             ]
@@ -3231,7 +3251,7 @@ fn config_export_csv(a: &App, key: &str, zh: bool, selected: &[String]) -> Resul
         out.push_str(
             &values
                 .iter()
-                .map(|v| csv_escape(v))
+                .map(|v| csv_escape(v, key == "roster"))
                 .collect::<Vec<_>>()
                 .join(","),
         );
@@ -3412,17 +3432,11 @@ async fn api_config_import_preview(
                 let pos = existing_pos;
                 let pinyin = get(&["pinyin/拼音", "pinyin", "拼音"]);
                 let raw_group = raw(&["group/分组", "group", "分组"]);
-                let group = if raw_group.trim().is_empty() {
-                    None
-                } else if is_clear_token(raw_group) {
-                    Some(String::new())
-                } else {
-                    match group_codes.roster_group(raw_group) {
-                        Ok(group) => Some(group),
-                        Err(message) => {
-                            changes.push(json!({"row":i+1,"action":"Reject","id":id.unwrap_or_default(),"before":pos.map(|p| &next[p]),"after":null,"notes":message,"aliasImpact":0}));
-                            continue;
-                        }
+                let group = match group_codes.roster_csv_group(raw_group) {
+                    Ok(group) => group,
+                    Err(message) => {
+                        changes.push(json!({"row":i+1,"action":"Reject","id":id.unwrap_or_default(),"before":pos.map(|p| &next[p]),"after":null,"notes":message,"aliasImpact":0}));
+                        continue;
                     }
                 };
                 let active = get(&["active/启用", "active", "启用"]);
