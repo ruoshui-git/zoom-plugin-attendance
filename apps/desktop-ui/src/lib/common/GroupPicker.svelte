@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { compareGroupCodes, groupCodeIssue, groupDisplay, groupIdentity, matchesGroupSearch, trimGroupCode } from "../group-label";
   import { codeIssueText, parseGroupPatterns } from "../group-management";
   import { toCssPx } from "../css-zoom";
@@ -23,6 +23,7 @@
   let open = false;
   let query = "";
   let saving = false;
+  let interaction = 0;
   let error = "";
   let position = "";
   let issue: ReturnType<typeof groupCodeIssue>;
@@ -42,7 +43,7 @@
     const width = Math.min(Math.max(toCssPx(rect.width), 250), toCssPx(window.innerWidth) - 16);
     const below = toCssPx(window.innerHeight - rect.bottom) - 8;
     const above = toCssPx(rect.top) - 8;
-    const flip = below < 220 && above > below;
+    const flip = below < 76 && above > below;
     const edge = flip ? `bottom:${toCssPx(window.innerHeight - rect.top) + 4}px` : `top:${toCssPx(rect.bottom) + 4}px`;
     const left = Math.max(8, Math.min(toCssPx(rect.left), toCssPx(window.innerWidth) - width - 8));
     position = `${edge};left:${left}px;width:${width}px;max-height:${Math.min(310, Math.max(0, flip ? above : below))}px`;
@@ -57,9 +58,12 @@
     input?.focus();
   }
   function close(focus = false) {
+    interaction++;
+    saving = false;
     open = false;
     if (focus) anchor?.focus();
   }
+  onDestroy(() => interaction++);
   function select(next: string | null) {
     if (pattern && next !== null) onPick([next]);
     else value = next;
@@ -75,27 +79,42 @@
     if (pattern) { addPatterns(query); return; }
     if (exists) { select(code); return; }
     if (issue) return;
+    const submitted = code;
+    const request = interaction;
     saving = true;
     try {
-      await onCreate(code);
-      select(code);
+      await onCreate(submitted);
+      if (request === interaction) select(submitted);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      if (request === interaction) error = cause instanceof Error ? cause.message : String(cause);
     } finally {
-      saving = false;
+      if (request === interaction) saving = false;
     }
+  }
+  function focusOption(option?: HTMLButtonElement) {
+    if (!option) return;
+    option.focus({ preventScroll: true });
+    option.scrollIntoView({ block: "nearest" });
   }
   function keys(event: KeyboardEvent) {
     if (!open) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); }
+    const buttons = Array.from(popup?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
     if (event.target === input && event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
       if (code && (exists || (!issue && !options.length))) void add();
-      else popup.querySelector("button")?.focus();
+      else focusOption(buttons[0]);
     }
-    if (event.target === input && event.key === "ArrowDown") {
+    const index = buttons.findIndex((button) => button === event.target);
+    if ((event.target === input || index >= 0) && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
-      popup.querySelector("button")?.focus();
+      const next = index < 0 ? (event.key === "ArrowDown" ? 0 : buttons.length - 1)
+        : index + (event.key === "ArrowDown" ? 1 : -1);
+      if (buttons[next]) focusOption(buttons[next]);
+      else {
+        input.focus({ preventScroll: true });
+        input.scrollIntoView({ block: "nearest" });
+      }
     }
   }
   function paste(event: ClipboardEvent) {
@@ -144,5 +163,6 @@
   .popup { position: fixed; z-index: 1050; display: grid; gap: 4px; box-sizing: border-box; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 24px #18253b30; }
   .popup input { min-width: 0; width: 100%; }
   .popup button { display: block; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .popup button:focus { background: var(--accent-soft); border-color: var(--accent); }
   .popup p { margin: 4px; color: #b42318; }
 </style>
