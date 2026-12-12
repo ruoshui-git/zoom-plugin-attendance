@@ -66,7 +66,7 @@ describe("LiveAttendanceView", () => {
     expect(screen.getByText("Grace Hopper")).toBeTruthy();
     expect(screen.queryByText("Ada Lovelace")).toBeNull();
     await fireEvent.click(container.querySelectorAll(".filter-stack button").item(container.querySelectorAll(".filter-stack button").length - 1));
-    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "Ada" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: /Search names/ }), { target: { value: "Ada" } });
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();
     expect(screen.queryByText("Grace Hopper")).toBeNull();
   });
@@ -89,7 +89,7 @@ describe("LiveAttendanceView", () => {
       { zoomName: "张伟", currentStatus: "present" },
       { zoomName: "李娜", currentStatus: "present" },
     ] } });
-    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "Zhang Wei" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: /Search names/ }), { target: { value: "Zhang Wei" } });
     expect(screen.getByText("张伟")).toBeTruthy();
     expect(screen.queryByText("李娜")).toBeNull();
   });
@@ -194,7 +194,7 @@ describe("LiveAttendanceView", () => {
       { kind: "users", users: [{ userId: 1, name: "赵云" }] },
       { kind: "hand", seq: 2, at: Date.parse(timestamp), userId: 1, raised: true },
     ] } });
-    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "zhangwei" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: /Search names/ }), { target: { value: "zhangwei" } });
     expect(screen.getByText("张伟")).toBeTruthy();
     expect(screen.queryByText("李娜")).toBeNull();
 
@@ -235,7 +235,7 @@ describe("LiveAttendanceView", () => {
     await rerender({ view: "status", mode: "roster", configs: { roster: [{}] }, language: "en", record: { rows: [{ canonicalName: "A very long participant name that must be allowed to wrap", group: "__UNGROUPED__", currentStatus: "present" }] } });
     const group = container.querySelector(".group-cell")!;
     expect(group.textContent).toBe("Ungrouped");
-    expect(group.getAttribute("title")).toBe("Ungrouped");
+    expect(group.querySelector("[role=tooltip]")).toBeNull();
     expect(container.querySelector(".participant-name")!.className).toContain("participant-name");
   });
 
@@ -390,7 +390,7 @@ describe("LiveAttendanceView", () => {
 
   it("says the filters hide everyone and resets them from the table", async () => {
     render(LiveAttendanceView, { view: "status", record: { rows: [{ canonicalName: "Ada Lovelace", currentStatus: "present", tags: ["seen"] }] } });
-    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "nobody" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: /Search names/ }), { target: { value: "nobody" } });
     expect(screen.getByText(/No participants match the current filters/)).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();

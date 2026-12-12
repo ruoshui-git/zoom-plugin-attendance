@@ -1,6 +1,7 @@
 import { get as read } from "svelte/store";
 import { getExampleConfigBundle } from "./example-config-data";
 import { setUiLanguage } from "./i18n-core";
+import type { RosterGroup } from "./models";
 import * as s from "./stores";
 import { t, confirmDialog } from "./ui";
 import { toast } from "./toast";
@@ -25,6 +26,76 @@ export async function get(path: string) {
   const response = await fetch(path);
   if (!response.ok) throw Error(`${response.status}`);
   return response.json();
+}
+
+export type GroupRevisions = Record<"groups" | "roster" | "profiles", number>;
+export type GroupMutationResult = { revisions: GroupRevisions };
+export type RenameGroupRequest = { from: string; to: string; name?: string; expectedRevisions: GroupRevisions };
+export type DeleteGroupRequest = { code: string; expectedRevisions: GroupRevisions };
+export type GroupCsvSource = { csv: string; csvBytes?: never } | { csvBytes: number[]; csv?: never };
+export type GroupCsvChange = {
+  row: number;
+  action: "Add" | "Update" | "Delete" | "Reject";
+  code: string;
+  before: RosterGroup | null;
+  after: RosterGroup | null;
+  notes: string;
+};
+export type GroupCsvPreview = { expectedRevisions: GroupRevisions; value: RosterGroup[]; changes: GroupCsvChange[] };
+export type GroupCsvCommit = GroupCsvSource & { expectedRevisions: GroupRevisions };
+export type GroupConflict =
+  | { error: "stale_revision"; key: keyof GroupRevisions; revision: number }
+  | { error: "code_conflict" }
+  | { error: "would_widen_profile"; profiles: string[] };
+
+export class GroupApiError extends Error {
+  constructor(readonly status: number, readonly data: GroupConflict | { error?: string; message?: string }) {
+    super(("message" in data && data.message) || data.error || String(status));
+  }
+}
+
+async function postGroups<T>(path: string, body: object): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new GroupApiError(response.status, await response.json().catch(() => ({})));
+  return response.json();
+}
+
+export function getRosterGroups(): Promise<{ revision: number; value: RosterGroup[] }> {
+  return get("/api/config/groups");
+}
+
+export function saveRosterGroups(groups: RosterGroup[], revision?: number): Promise<void> {
+  return saveConfig("groups", groups, revision);
+}
+
+async function mutateGroups(path: string, body: object): Promise<GroupMutationResult> {
+  const result = await postGroups<GroupMutationResult>(path, body);
+  await reloadGroupConfiguration();
+  return result;
+}
+
+export function renameRosterGroup(body: RenameGroupRequest): Promise<GroupMutationResult> {
+  return mutateGroups("/api/groups/rename", body);
+}
+
+export function deleteRosterGroup(body: DeleteGroupRequest): Promise<GroupMutationResult> {
+  return mutateGroups("/api/groups/delete", body);
+}
+
+export function previewRosterGroupsCsv(body: GroupCsvSource): Promise<GroupCsvPreview> {
+  return postGroups("/api/config/groups/import/preview", body);
+}
+
+export function commitRosterGroupsCsv(body: GroupCsvCommit): Promise<GroupMutationResult> {
+  return mutateGroups("/api/config/groups/import/commit", body);
+}
+
+export function rosterGroupsCsvExportUrl(language: string): string {
+  return `/api/config/groups/export?language=${language.startsWith("zh") ? "zh" : "en"}`;
 }
 export async function startNewRecord() {
   const response = await fetch("/api/live/new-record", { method: "POST" });
@@ -110,12 +181,31 @@ async function refreshOnce(changed: Set<string>) {
   } catch {}
 }
 function invalidateRecord(id?: string) { if (id) recordCache.delete(id); }
+
+export async function reloadGroupConfiguration() {
+  await loadConfig();
+  const viewed = value(s.viewedMeeting);
+  const viewedToken = viewedRequest;
+  const changed = [...value(s.meetings).map((item) => item.instanceId), ...recordCache.keys()];
+  if (viewed) changed.push(viewed.instanceId);
+  const live = value(s.meeting);
+  if (live) changed.push(live.instanceId);
+  if (!changed.length) return;
+  await refresh({ changed });
+  if (!viewed || viewedRequest !== viewedToken || value(s.viewedMeeting)?.instanceId !== viewed.instanceId) return;
+  if (value(s.viewedRecord).loading) await loadViewedRecord(viewed);
+  else {
+    const latest = recordCache.get(viewed.instanceId);
+    if (latest) set(s.viewedRecord, { ...latest, loading: false });
+  }
+}
+
 export async function loadConfig() {
   const configs: any = {};
   const revisions: any = {};
-  for (const key of ["roster", "aliases", "profiles", "settings"]) {
+  for (const key of ["roster", "aliases", "profiles", "settings", "groups"]) {
     try {
-      const data = await get(`/api/config/${key}`);
+      const data = key === "groups" ? await getRosterGroups() : await get(`/api/config/${key}`);
       configs[key] = data.value;
       revisions[key] = data.revision;
     } catch {
@@ -135,14 +225,15 @@ export async function loadConfig() {
   );
   savedSettingsSnapshot = { ...value(s.settings) };
 }
-export async function saveConfig(key: string, next: any) {
+export async function saveConfig(key: string, next: any, expectedRevision?: number) {
   const revisions = value(s.configRevision);
   const response = await fetch(`/api/config/${key}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ revision: revisions[key] || 0, value: next }),
+    body: JSON.stringify({ revision: expectedRevision ?? revisions[key] ?? 0, value: next }),
   });
   if (response.status === 409) {
+    if (key === "groups") throw new GroupApiError(409, await response.json().catch(() => ({ error: "stale_revision" })));
     await loadConfig();
     throw Error(
       t(
@@ -154,7 +245,8 @@ export async function saveConfig(key: string, next: any) {
   if (!response.ok) throw Error(await response.text());
   const data = await response.json();
   set(s.configs, { ...value(s.configs), [key]: data.value });
-  set(s.configRevision, { ...revisions, [key]: data.revision });
+  set(s.configRevision, { ...value(s.configRevision), [key]: data.revision });
+  if (["roster", "profiles", "groups"].includes(key)) await reloadGroupConfiguration();
 }
 let savedSettingsSnapshot: any = { ...value(s.settings) };
 export async function saveSettings() {
@@ -281,7 +373,7 @@ export async function commitRecordImport() {
 export async function loadExampleData() {
   const language = value(s.language);
   const configs = value(s.configs);
-  const bundle = getExampleConfigBundle(language === "zh-CN" ? "zh-CN" : "en");
+  const bundle = getExampleConfigBundle(language.startsWith("zh") ? "zh-CN" : "en");
   const roster = configs.roster || [];
   let nextId =
     Math.max(0, ...roster.map((person: any) => Number(person.personId) || 0)) +
@@ -309,7 +401,7 @@ export async function loadExampleData() {
   const response = await fetch("/api/config/example-data", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ roster: exampleRoster, aliases, profiles }),
+    body: JSON.stringify({ roster: exampleRoster, aliases, profiles, rosterGroups: bundle.rosterGroups }),
   });
   const data = await response.json();
   if (!response.ok) {
@@ -321,11 +413,11 @@ export async function loadExampleData() {
     );
     return;
   }
-  await loadConfig();
+  await reloadGroupConfiguration();
   toast.success(
     t(
       "已导入示例数据。",
-      "Example roster, aliases, and four profiles loaded.",
+      "Example roster, groups, aliases, and four profiles loaded.",
     ),
   );
 }
@@ -744,7 +836,7 @@ export function chooseLanguage(next: string) {
 
 export async function loadExampleDataQuiet() {
   const current = value(s.configs);
-  const bundle = getExampleConfigBundle(value(s.language) === "zh-CN" ? "zh-CN" : "en");
+  const bundle = getExampleConfigBundle(value(s.language).startsWith("zh") ? "zh-CN" : "en");
   let nextId = Math.max(0, ...(current.roster || []).map((person: any) => Number(person.personId) || 0)) + 1;
   const idMap = new Map<string, number>();
   const roster = bundle.rosterPeople.map((person) => {
@@ -754,9 +846,9 @@ export async function loadExampleDataQuiet() {
   });
   const aliases = bundle.aliasMappings.map((alias) => ({ zoomName: alias.zoomName, personId: idMap.get(alias.personKey), notes: alias.notes || "" }));
   const profiles = bundle.profiles.map(({ specialParticipants, blacklist, ...profile }) => profile);
-  const response = await fetch("/api/config/example-data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roster, aliases, profiles }) });
+  const response = await fetch("/api/config/example-data", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roster, aliases, profiles, rosterGroups: bundle.rosterGroups }) });
   const data = await response.json();
   if (!response.ok) throw Error(data.message || t("示例数据冲突，未添加任何数据", "Example data conflict; nothing was added"));
-  await loadConfig();
-  toast.success(t(`示例数据已写入。花名册 ${roster.length} 条，名称匹配 ${aliases.length} 条，考勤配置 ${profiles.length} 条。`, `Example data added. Roster: ${roster.length}, name matching: ${aliases.length}, attendance profiles: ${profiles.length}.`));
+  await reloadGroupConfiguration();
+  toast.success(t(`示例数据已写入。花名册 ${roster.length} 条，分组 ${bundle.rosterGroups.length} 个，名称匹配 ${aliases.length} 条，考勤配置 ${profiles.length} 条。`, `Example data added. Roster: ${roster.length}, groups: ${bundle.rosterGroups.length}, name matching: ${aliases.length}, attendance profiles: ${profiles.length}.`));
 }

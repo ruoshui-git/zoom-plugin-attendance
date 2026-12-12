@@ -3,7 +3,13 @@
   import { importFieldLabel } from "./import-field-labels";
   import FormActions from "./common/FormActions.svelte";
   import { confirmDialog } from "./ui";
-  import { saveConfig } from "./api";
+  import { reloadGroupConfiguration, saveConfig } from "./api";
+  import GroupCode from "./common/GroupCode.svelte";
+  import GroupPatternEditor from "./common/GroupPatternEditor.svelte";
+  import { EXAMPLE_PROFILE_EDITOR_PLACEHOLDERS } from "./example-config-data";
+  import { matchesGroupSearch } from "./group-label";
+  import { groupOptionsWithCodes } from "./group-management";
+  import type { RosterGroup } from "./models";
   import { tick } from "svelte";
   import ImportPreviewSummary from "./common/ImportPreviewSummary.svelte";
   import { toast } from "./toast";
@@ -15,10 +21,11 @@
   $: resetting = $busyKeys.has("profile-reset");
   $: exporting = $busyKeys.has("profile-export");
   export let profiles: any[] = [];
+  export let groups: RosterGroup[] = [];
   export let revision = 0;
   export let language = "en";
-  export let onSaved: () => void = () => {};
-  const t = (zh: string, en: string) => (language === "zh-CN" ? zh : en);
+  const t = (zh: string, en: string) => (language.startsWith("zh") ? zh : en);
+  $: placeholders = EXAMPLE_PROFILE_EDITOR_PLACEHOLDERS[language.startsWith("zh") ? "zh-CN" : "en"];
   function importActionLabel(action: unknown) {
     switch (String(action).toLowerCase()) {
       case "add": case "added": case "create": case "created": return t("新增", "Add");
@@ -44,6 +51,8 @@
     bulkLate = "",
     bulkReturn = "";
   let previewHeading: HTMLHeadingElement;
+  $: draftGroups = groupOptionsWithCodes(groups, [...(draft.includedSubgroups || []), ...(draft.groupSortOrder || [])]
+    .filter((token: string) => !token.includes("*")));
   $: changes = preview?.changes || [];
   $: applicableCount = changes.filter((c: any) => !["reject", "rejected"].includes(String(c.action || c.status).toLowerCase()) && c.rejected !== true).length;
   function fields(value: any, before?: any) { if (!value || typeof value !== "object") return []; return Object.entries(value).filter(([key, val]) => key !== "id" && (!before || JSON.stringify(before[key]) !== JSON.stringify(val))); }
@@ -59,21 +68,21 @@
     draft = p
       ? {
           ...p,
-          includedSubgroups: [...(p.includedSubgroups || [])].join("\n"),
+          includedSubgroups: [...(p.includedSubgroups || [])],
           meetingIds: (p.meetingIds || []).join("\n"),
           topicKeywords: (p.topicKeywords || []).join(", "),
-          groupSortOrder: (p.groupSortOrder || []).join("\n"),
+          groupSortOrder: [...(p.groupSortOrder || [])],
         }
       : {
           id: `profile-${Date.now()}`,
           name: "",
           description: "",
-          includedSubgroups: "*",
+          includedSubgroups: ["*"],
           lateAfterMinutes: 10,
           returnWindowMinutes: 8,
           meetingIds: "",
           topicKeywords: "",
-          groupSortOrder: "",
+          groupSortOrder: [],
           active: true,
         };
     error = "";
@@ -81,15 +90,12 @@
   }
   async function put(rows: any[]) {
     await saveConfig("profiles", rows);
-    onSaved();
   }
   async function save() {
     const p = {
       ...draft,
-      includedSubgroups: split(draft.includedSubgroups, true),
       meetingIds: split(draft.meetingIds, true),
       topicKeywords: split(draft.topicKeywords, true),
-      groupSortOrder: split(draft.groupSortOrder, true),
     };
     delete p.specialParticipants;
     delete p.blacklist;
@@ -287,7 +293,7 @@
       if (!r.ok) throw Error(d.message || "Import failed");
       preview = null;
       revision = d.revision;
-      onSaved();
+      await reloadGroupConfiguration();
       toast.success(t("考勤配置导入成功。", "Attendance profiles imported successfully."));
     } catch (e: any) {
       error = e.message; toast.error(e.message);
@@ -299,7 +305,8 @@
         (!query ||
           `${p.name} ${p.description}`
             .toLowerCase()
-            .includes(query.toLowerCase())) &&
+            .includes(query.toLowerCase()) ||
+          [...(p.includedSubgroups || []), ...(p.groupSortOrder || [])].some((token) => matchesGroupSearch(token, groups, query, language))) &&
         (active === "all" || String(p.active) === active),
     )
     .sort(
@@ -401,7 +408,7 @@
       <thead>
         <tr>
           {#if bulkMode}<th
-            ></th>{/if}{#each [["name", "Name", "名称"], ["description", "Description", "描述"], ["includedSubgroups", "Subgroups", "分组"], ["lateAfterMinutes", "Late (min)", "迟到(分)"], ["returnWindowMinutes", "Return (min)", "返回(分)"], ["active", "Active", "启用"]] as [key, en, zh]}<th>
+            ></th>{/if}{#each [["name", "Name", "名称"], ["description", "Description", "描述"], ["includedSubgroups", "Subgroups", "分组"], ["groupSortOrder", "Group sort order", "分组排序"], ["lateAfterMinutes", "Late (min)", "迟到(分)"], ["returnWindowMinutes", "Return (min)", "返回(分)"], ["active", "Active", "启用"]] as [key, en, zh]}<th>
               <button
                 class="sort"
                 onclick={() => {
@@ -434,12 +441,14 @@
               <b>{p.name}</b>{#if p.id === "default-all"}
                 <span class="chip">{t("默认", "Default")}</span>{/if}
             </td><td>{p.description || "—"}</td><td>
-              {(p.includedSubgroups || []).join(", ") || "—"}
+              {#each p.includedSubgroups || [] as token}<GroupCode code={token} {groups} {language} pattern chip />{:else}—{/each}
+            </td><td>
+              {#each p.groupSortOrder || [] as token}<GroupCode code={token} {groups} {language} pattern chip />{:else}—{/each}
             </td><td>{p.lateAfterMinutes}</td><td>
               {p.returnWindowMinutes}
             </td><td><i class:inactive={!p.active} class="status-dot"></i></td>
           </tr>{:else}<tr>
-            <td colspan={bulkMode ? 7 : 6} class="empty">
+            <td colspan={bulkMode ? 8 : 7} class="empty">
               {t("没有配置", "No profiles")}
             </td>
           </tr>{/each}
@@ -450,8 +459,8 @@
     <summary>{t("通配符帮助", "Wildcard help")}</summary>
     <p>
       {t(
-        "仅支持 * 匹配任意字符。问号、方括号、大括号和 ** 不支持。留空分组表示不限制。",
-        "Only * is supported and matches any characters. ?, square brackets, braces, and ** are invalid. Empty subgroup list means no restriction.",
+        "* 匹配任意字符，连续的 * 等同于一个 *。留空分组表示不限制。",
+        "* matches any characters. Consecutive asterisks behave like one. An empty subgroup list includes all groups.",
       )}
     </p>
   </details>
@@ -473,12 +482,10 @@
       </label><label>
         {t("描述", "Description")}<textarea bind:value={draft.description}
         ></textarea>
-      </label><label>
-        {t(
-          "纳入分组（逗号或换行；* 通配符）",
-          "Included subgroups (comma or newline; * wildcard)",
-        )}<textarea bind:value={draft.includedSubgroups}></textarea>
-      </label><label>
+      </label>
+      <GroupPatternEditor bind:values={draft.includedSubgroups} groups={draftGroups} {language}
+        label={t("纳入分组", "Included subgroups")} placeholder={placeholders.includedSubgroups} />
+      <label>
         {t(
           "迟到阈值（分钟，正整数）",
           "Late threshold (minutes, positive integer)",
@@ -498,12 +505,10 @@
           "主题关键词（逗号分隔）",
           "Topic keywords (comma separated)",
         )}<textarea bind:value={draft.topicKeywords}></textarea>
-      </label><label>
-        {t(
-          "分组排序（每行一个，可用 *）",
-          "Group sort order (one per line, * allowed)",
-        )}<textarea bind:value={draft.groupSortOrder}></textarea>
-      </label><label class="check">
+      </label>
+      <GroupPatternEditor bind:values={draft.groupSortOrder} groups={draftGroups} {language}
+        label={t("分组排序", "Group sort order")} placeholder={placeholders.groupSortOrder} reorder />
+      <label class="check">
         <input type="checkbox" bind:checked={draft.active} />{t(
           "启用",
           "Active",
@@ -567,8 +572,8 @@
             </tr>
           </thead><tbody>
             {#each changes as c}<tr class:rejected={["reject", "rejected"].includes(String(c.action || c.status).toLowerCase()) || c.rejected === true}>
-                <td>{c.row}</td><td>{c.id}</td><td>{#each fields(c.before) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}</td><td>{#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}</td><td>{importActionLabel(c.action || c.status)}</td><td>
-                  {#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}{c.reason || c.notes || ""}
+                <td>{c.row}</td><td>{c.id}</td><td>{#each fields(c.before) as [key, value]}{@render previewField(key, value)}{/each}</td><td>{#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}{@render previewField(key, value)}{/each}</td><td>{importActionLabel(c.action || c.status)}</td><td>
+                  {#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}{@render previewField(key, value)}{/each}{c.reason || c.notes || ""}
                 </td>
               </tr>{:else}<tr><td colspan="100" class="empty-changes">{t("此文件没有变更", "No changes in this file")}</td></tr>{/each}
           </tbody>
@@ -584,6 +589,14 @@
       </div>
     </section>
   </div>{/if}
+
+{#snippet previewField(key: string, value: unknown)}
+  <div><b>{importFieldLabel(key, t)}:</b>
+    {#if Array.isArray(value) && (key === "includedSubgroups" || key === "groupSortOrder")}
+      {#each value as token}<GroupCode code={token} {groups} {language} pattern chip />{:else}—{/each}
+    {:else}{display(value)}{/if}
+  </div>
+{/snippet}
 
 <style>
   .profile-workspace {

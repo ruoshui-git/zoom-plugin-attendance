@@ -31,11 +31,25 @@ use zoom_bridge::{Event, Participant, Session};
 
 use crate::config::Config;
 use crate::connection::{classify_start_error, ZoomLink, ZoomState, ZoomStatus};
+use crate::groups::{
+    ensure_groups, incoming_groups, is_clear_token, normalize_references, read_groups,
+    validate_code, GroupCodes,
+};
 use crate::{open_browser, start_session_with_tokens};
 use crate::window_state::{self, Mode, Rect, WindowState};
 use anyhow::Context;
 use std::sync::OnceLock;
 use zoom_auth::applink::{AppLink, RECEIVER_PORT};
+
+#[path = "serve_groups.rs"]
+mod serve_groups;
+use serve_groups::{
+    api_group_delete, api_group_rename, group_csv_commit, group_csv_preview, migrate_groups,
+    save_group_references, save_groups,
+};
+#[cfg(test)]
+#[path = "serve_groups_tests.rs"]
+mod serve_groups_tests;
 use zoom_auth::attempt::{Accepted, Generation, Started, RECEIVE_TIMEOUT};
 use zoom_auth::{AuthError, TokenSet, TokenStore};
 
@@ -800,6 +814,7 @@ fn run_bound(
             rows.push(json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true}));
             let _=app.store.put_doc("profiles",profile_revision,&json!(rows),now())?;
         }
+        migrate_groups(&app.store)?;
         import_logs(&app, &app.log_dir);
         // A resume point is only valid for a meeting whose end was never recorded and
         // that was seen within the resume window; that one stays open for resumption.
@@ -844,20 +859,8 @@ fn run_bound(
         }
         let router = Router::new()
             .route("/bridge", get(ws))
-            .route("/api/config/:key", get(api_get_config).put(api_put_config))
+            .merge(config_routes())
             .route("/api/names/pinyin", post(api_name_pinyin))
-            .route(
-                "/api/config/:key/import/preview",
-                post(api_config_import_preview),
-            )
-            .route(
-                "/api/config/:key/import/commit",
-                post(api_config_import_commit),
-            )
-            .route("/api/config/:key/export", get(api_config_export))
-            .route("/api/profiles/import/preview", post(api_profiles_import_preview))
-            .route("/api/profiles/import/commit", post(api_profiles_import_commit))
-            .route("/api/config/example-data", post(api_example_data_commit))
             .route("/api/meetings", get(api_meetings))
             .route("/api/live/new-record", post(api_new_record))
             .route("/api/live/proof", post(api_live_proof))
@@ -883,17 +886,7 @@ fn run_bound(
                 get(api_get_state).put(api_put_state),
             )
             .route("/api/meetings/:id/reconciliation", post(api_reconciliation_decision))
-            .route("/api/import/attendflow-backup", post(api_import_backup))
-            .route("/api/import/attendflow-backup/preview", post(api_import_backup_preview))
-            .route(
-                "/api/backup",
-                get(api_export_backup).post(api_restore_backup),
-            )
-            .route("/api/backup/preview", post(api_backup_preview))
-            .route(
-                "/api/local-data",
-                axum::routing::delete(api_clear_local_data),
-            )
+            .merge(backup_routes())
             .fallback(get(root))
             .layer(axum::middleware::from_fn_with_state(app.clone(), host_guard))
             // App links have their own narrower Host/Origin rules and status codes.
@@ -911,6 +904,28 @@ fn run_bound(
         Ok::<_, anyhow::Error>(())
     })?;
     Ok(())
+}
+
+fn config_routes() -> Router<App> {
+    Router::new()
+        .route("/api/config/:key", get(api_get_config).put(api_put_config))
+        .route("/api/groups/rename", post(api_group_rename))
+        .route("/api/groups/delete", post(api_group_delete))
+        .route("/api/config/:key/import/preview", post(api_config_import_preview))
+        .route("/api/config/:key/import/commit", post(api_config_import_commit))
+        .route("/api/config/:key/export", get(api_config_export))
+        .route("/api/profiles/import/preview", post(api_profiles_import_preview))
+        .route("/api/profiles/import/commit", post(api_profiles_import_commit))
+        .route("/api/config/example-data", post(api_example_data_commit))
+}
+
+fn backup_routes() -> Router<App> {
+    Router::new()
+        .route("/api/import/attendflow-backup", post(api_import_backup))
+        .route("/api/import/attendflow-backup/preview", post(api_import_backup_preview))
+        .route("/api/backup", get(api_export_backup).post(api_restore_backup))
+        .route("/api/backup/preview", post(api_backup_preview))
+        .route("/api/local-data", axum::routing::delete(api_clear_local_data))
 }
 
 pub fn app(connect: bool) -> anyhow::Result<()> {
@@ -986,6 +1001,7 @@ pub fn app(connect: bool) -> anyhow::Result<()> {
         .with_download_started_handler(|download_url, suggested_path| {
             if !download_url.contains("/api/config/roster/export")
                 && !download_url.contains("/api/config/aliases/export")
+                && !download_url.contains("/api/config/groups/export")
             {
                 return true;
             }
@@ -1979,7 +1995,7 @@ mod tests {
     fn roster_alias_import_csv_decoding_cases() {
         assert_eq!(
             decode_config_csv_bytes("\u{feff}id，姓名\r\n1，张三".as_bytes()),
-            "id,姓名\r\n1,张三"
+            "id，姓名\r\n1，张三"
         );
         assert_eq!(
             decode_config_csv_bytes("id,姓名\n1,张三".as_bytes()),
@@ -1995,7 +2011,7 @@ mod tests {
             "id,😀"
         );
         assert_eq!(
-            csv_cells("id,name\n1,\"A, B\""),
+            csv_cells("id,name\n1,\"A, B\"", false).unwrap(),
             vec![vec!["id", "name"], vec!["1", "A, B"]]
         );
     }
@@ -2547,7 +2563,7 @@ async fn api_get_config(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    if !["roster", "aliases", "profiles", "settings"].contains(&key.as_str()) {
+    if !["roster", "aliases", "profiles", "settings", "groups"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     if key == "profiles" {
@@ -2578,13 +2594,16 @@ async fn api_put_config(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    if !["roster", "aliases", "profiles", "settings"].contains(&key.as_str()) {
+    if !["roster", "aliases", "profiles", "settings", "groups"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(rev) = body["revision"].as_u64() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let val = body.get("value").cloned().unwrap_or(Value::Null);
+    if key == "groups" {
+        return save_groups(&a.store, rev, &val);
+    }
     if let Some(message) = validate_config(&a, &key, &val) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -2592,38 +2611,14 @@ async fn api_put_config(
         )
             .into_response();
     }
+    if matches!(key.as_str(), "roster" | "profiles") {
+        return save_group_references(&a.store, &key, rev, val);
+    }
     match a.store.put_doc(&key, rev, &val, now()) {
-        Ok(Ok(revision)) => {
-            if key == "roster" {
-                prune_orphan_aliases(&a, &val);
-            }
-            Json(json!({"revision":revision,"value":val})).into_response()
-        }
+        Ok(Ok(revision)) => Json(json!({"revision":revision,"value":val})).into_response(),
         Ok(Err(actual)) => Json(json!({"error":"stale_revision","revision":actual}))
             .into_response_with_status(StatusCode::CONFLICT),
         Err(e) => api_error(e),
-    }
-}
-fn prune_orphan_aliases(a: &App, roster: &Value) {
-    let ids: std::collections::HashSet<i64> = roster
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|x| x["personId"].as_i64().or_else(|| x["id"].as_i64()))
-        .collect();
-    if let Ok((revision, aliases)) = a.store.get_doc("aliases") {
-        if let Some(rows) = aliases.as_array() {
-            let filtered: Vec<Value> = rows
-                .iter()
-                .filter(|x| ids.contains(&x["personId"].as_i64().unwrap_or(-1)))
-                .cloned()
-                .collect();
-            if filtered.len() != rows.len() {
-                let _ = a
-                    .store
-                    .put_doc("aliases", revision, &json!(filtered), now());
-            }
-        }
     }
 }
 fn norm_config_name(value: &str) -> String {
@@ -2779,24 +2774,6 @@ fn validate_config(a: &App, key: &str, value: &Value) -> Option<String> {
                     return Some(format!("{field} must be an array of strings"));
                 }
             }
-            for field in ["includedSubgroups", "groupSortOrder"] {
-                for pattern in p[field]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    if pattern.contains('?')
-                        || pattern.contains('[')
-                        || pattern.contains(']')
-                        || pattern.contains('{')
-                        || pattern.contains('}')
-                        || pattern.contains("**")
-                    {
-                        return Some(format!("invalid wildcard pattern: {pattern}"));
-                    }
-                }
-            }
         }
     }
     None
@@ -2813,7 +2790,7 @@ async fn api_profiles_import_preview(
     let Some(incoming) = body["profiles"].as_array().or_else(|| body.as_array()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let (revision, current) = match a.store.get_doc("profiles") {
+    let [(revision, current), (_, groups)] = match a.store.get_docs(["profiles", "groups"]) {
         Ok(v) => v,
         Err(e) => return api_error(e),
     };
@@ -2851,7 +2828,8 @@ async fn api_profiles_import_preview(
                     changes.push(json!({"row":idx+1,"id":id,"action":"reject","reason":"default-all name is locked"}));
                 } else {
                     changes.push(json!({"row":idx+1,"id":id,"action":"update"}));
-                    merged[i] = p;
+                    let existing = merged[i].as_object_mut().expect("stored profile is an object");
+                    existing.extend(p.as_object().expect("incoming profile is an object").clone());
                 }
             }
             None => {
@@ -2867,7 +2845,17 @@ async fn api_profiles_import_preview(
         )
             .into_response();
     }
-    Json(json!({"revision":revision,"value":merged,"changes":changes})).into_response()
+    let groups = match read_groups(&groups) {
+        Ok(groups) => groups,
+        Err(error) => return api_error(error),
+    };
+    let mut value = json!(merged);
+    if let Err(message) = normalize_references(
+        "profiles", &mut value, &current, &mut GroupCodes::new(&groups),
+    ) {
+        return preset_validation_error(message);
+    }
+    Json(json!({"revision":revision,"value":value,"changes":changes})).into_response()
 }
 async fn api_profiles_import_commit(
     State(a): State<App>,
@@ -2887,12 +2875,7 @@ async fn api_profiles_import_commit(
         )
             .into_response();
     }
-    match a.store.put_doc("profiles", rev, value, now()) {
-        Ok(Ok(revision)) => Json(json!({"revision":revision,"value":value})).into_response(),
-        Ok(Err(actual)) => Json(json!({"error":"stale_revision","revision":actual}))
-            .into_response_with_status(StatusCode::CONFLICT),
-        Err(e) => api_error(e),
-    }
+    save_group_references(&a.store, "profiles", rev, value.clone())
 }
 async fn api_example_data_commit(
     State(a): State<App>,
@@ -2902,16 +2885,9 @@ async fn api_example_data_commit(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    let (rr, old_roster) = match a.store.get_doc("roster") {
-        Ok(v) => v,
-        Err(e) => return api_error(e),
-    };
-    let (ar, old_aliases) = match a.store.get_doc("aliases") {
-        Ok(v) => v,
-        Err(e) => return api_error(e),
-    };
-    let (pr, old_profiles) = match a.store.get_doc("profiles") {
-        Ok(v) => v,
+    let [(rr, old_roster), (ar, old_aliases), (pr, old_profiles), (gr, old_groups)] =
+        match a.store.get_docs(["roster", "aliases", "profiles", "groups"]) {
+        Ok(docs) => docs,
         Err(e) => return api_error(e),
     };
     let (Some(new_roster), Some(new_aliases), Some(new_profiles)) = (
@@ -2921,6 +2897,29 @@ async fn api_example_data_commit(
     ) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let mut groups = match read_groups(&old_groups) {
+        Ok(groups) => groups,
+        Err(error) => return api_error(error),
+    };
+    let example_groups = match incoming_groups(&body) {
+        Ok(groups) => groups,
+        Err(error) => return preset_validation_error(error),
+    };
+    let mut codes = GroupCodes::new(&groups);
+    for mut example in example_groups {
+        if let Some(existing) = groups.iter_mut().find(|group| group.code.trim() == example.code.trim()) {
+            existing.name = example.name;
+        } else {
+            if let Err(error) = validate_code(&example.code) {
+                return preset_validation_error(error.into());
+            }
+            example.code = match codes.reference(&example.code) {
+                Ok(code) => code,
+                Err(message) => return (StatusCode::CONFLICT, Json(json!({"message":message}))).into_response(),
+            };
+            groups.push(example);
+        }
+    }
     let roster_names: std::collections::HashSet<String> = old_roster
         .as_array()
         .into_iter()
@@ -2992,12 +2991,9 @@ async fn api_example_data_commit(
         }
         profiles.push(p)
     }
-    for (key, val) in [
-        ("roster", json!(roster)),
-        ("aliases", json!(aliases)),
-        ("profiles", json!(profiles)),
-    ] {
-        if let Some(message) = config_schema_error(key, &val) {
+    let (mut roster, aliases, mut profiles) = (json!(roster), json!(aliases), json!(profiles));
+    for (key, val) in [("roster", &roster), ("aliases", &aliases), ("profiles", &profiles)] {
+        if let Some(message) = config_schema_error(key, val) {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(json!({"message":message})),
@@ -3005,48 +3001,71 @@ async fn api_example_data_commit(
                 .into_response();
         }
     }
+    for (key, value, previous) in [
+        ("roster", &mut roster, &old_roster),
+        ("profiles", &mut profiles, &old_profiles),
+    ] {
+        if let Err(message) = normalize_references(key, value, previous, &mut codes) {
+            return preset_validation_error(message);
+        }
+    }
+    ensure_groups(&roster, &profiles, &mut groups);
     let docs = vec![
-        ("roster".into(), rr, json!(roster)),
-        ("aliases".into(), ar, json!(aliases)),
-        ("profiles".into(), pr, json!(profiles)),
+        ("roster".into(), rr, roster),
+        ("aliases".into(), ar, aliases),
+        ("profiles".into(), pr, profiles),
+        ("groups".into(), gr, json!(groups)),
     ];
     match a.store.put_docs_atomic(&docs,now()){Ok(Ok(_))=>Json(json!({"added":{"roster":new_roster.len(),"aliases":new_aliases.len(),"profiles":new_profiles.len()}})).into_response(),Ok(Err((key,_)))=>(StatusCode::CONFLICT,Json(json!({"message":format!("{key} changed during example import; retry") }))).into_response(),Err(e)=>api_error(e)}
 }
 
 // Configuration CSV workflows are kept in the companion so preview and commit
 // use the same normalization and validation as all other roster mutations.
-fn csv_cells(input: &str) -> Vec<Vec<String>> {
+fn csv_cells(input: &str, allow_fullwidth_separator: bool) -> Result<Vec<Vec<String>>, &'static str> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut cell = String::new();
     let mut quoted = false;
+    let mut closed = false;
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
+        if closed && !allow_fullwidth_separator && !matches!(ch, ',' | '\n' | '\r') {
+            return Err("unexpected character after a quoted CSV cell");
+        }
         match ch {
             '"' if quoted && chars.peek() == Some(&'"') => {
                 cell.push('"');
                 chars.next();
             }
-            '"' => quoted = !quoted,
-            ',' if !quoted => row.push(std::mem::take(&mut cell)),
+            '"' if quoted => { quoted = false; closed = true; }
+            '"' if cell.is_empty() || allow_fullwidth_separator => quoted = true,
+            '"' => return Err("unexpected quote in an unquoted CSV cell"),
+            ',' | '，' if !quoted && (ch == ',' || allow_fullwidth_separator) => {
+                row.push(std::mem::take(&mut cell));
+                closed = false;
+            }
             '\n' if !quoted => {
                 row.push(std::mem::take(&mut cell));
                 rows.push(std::mem::take(&mut row));
+                closed = false;
             }
             '\r' if !quoted => {}
             _ => cell.push(ch),
         }
     }
-    if !cell.is_empty() || !row.is_empty() {
+    if quoted && !allow_fullwidth_separator {
+        return Err("unterminated quoted CSV cell");
+    }
+    if !cell.is_empty() || !row.is_empty() || closed {
         row.push(cell);
         rows.push(row);
     }
-    rows
+    Ok(rows)
 }
 fn decode_config_csv_bytes(data: &[u8]) -> String {
     let bytes = data;
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let decoded = std::str::from_utf8(bytes)
+    std::str::from_utf8(bytes)
         .map(str::to_owned)
         .unwrap_or_else(|_| {
             #[cfg(windows)]
@@ -3080,8 +3099,16 @@ fn decode_config_csv_bytes(data: &[u8]) -> String {
             }
             let (s, _, _) = encoding_rs::GBK.decode(bytes);
             s.into_owned()
-        });
-    decoded.replace('，', ",")
+        })
+}
+fn config_csv(body: &Value) -> Result<String, &'static str> {
+    match (body.get("csv"), body.get("csvBytes")) {
+        (Some(Value::String(csv)), None) => Ok(csv.trim_start_matches('\u{feff}').to_owned()),
+        (None, Some(bytes)) => serde_json::from_value::<Vec<u8>>(bytes.clone())
+            .map(|bytes| decode_config_csv_bytes(&bytes))
+            .map_err(|_| "csvBytes must be an array of byte values"),
+        _ => Err("supply csv or csvBytes"),
+    }
 }
 fn csv_escape(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
@@ -3116,6 +3143,14 @@ fn bool_csv(v: &Value) -> &'static str {
 }
 fn config_export_csv(a: &App, key: &str, zh: bool, selected: &[String]) -> Result<String, String> {
     let rows = a.store.get_doc(key).map_err(|e| e.to_string())?.1;
+    if key == "groups" {
+        let groups = read_groups(&rows)?;
+        let mut out = String::from(if zh { "\u{feff}分组代码,分组名称\r\n" } else { "\u{feff}code,name\r\n" });
+        for group in groups {
+            out.push_str(&format!("{},{}\r\n", csv_escape(&group.code), csv_escape(&group.name)));
+        }
+        return Ok(out);
+    }
     let fields: &[&str] = if key == "roster" {
         if zh {
             &["id", "姓名", "拼音", "分组", "启用", "删除"]
@@ -3213,10 +3248,17 @@ async fn api_config_export(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    if !["roster", "aliases"].contains(&key.as_str()) {
+    if !["roster", "aliases", "groups"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let zh = uri.query().unwrap_or("").contains("language=zh");
+    let query = uri.query().unwrap_or("");
+    let requested_language = query.split('&').find_map(|part| part.strip_prefix("language="));
+    let zh = requested_language.map_or_else(
+        || key == "groups" && a.store.get_doc("settings").is_ok_and(|(_, settings)| {
+            settings["exportLanguage"].as_str().is_some_and(|language| language.starts_with("zh"))
+        }),
+        |language| language.starts_with("zh"),
+    );
     let selected_query = uri
         .query()
         .unwrap_or("")
@@ -3233,10 +3275,9 @@ async fn api_config_export(
         .collect::<Vec<String>>();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let language = if zh { "zh" } else { "en" };
-    let stem = if key == "roster" {
-        format!("roster-{language}-{}", stamp)
-    } else {
-        format!("zoom-name-matching-{language}-{}", stamp)
+    let stem = match key.as_str() {
+        "roster" | "groups" => format!("{key}-{language}-{stamp}"),
+        _ => format!("zoom-name-matching-{language}-{stamp}"),
     };
     let filename = if selected.is_empty() {
         format!("{stem}.csv")
@@ -3270,29 +3311,31 @@ async fn api_config_import_preview(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
+    if key == "groups" {
+        return group_csv_preview(&a.store, &body);
+    }
     if !["roster", "aliases"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let bytes: Vec<u8> = if let Some(a) = body["csvBytes"].as_array() {
-        a.iter()
-            .filter_map(Value::as_u64)
-            .map(|x| x as u8)
-            .collect()
-    } else if let Some(text) = body["csv"].as_str() {
-        text.as_bytes().to_vec()
-    } else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let parsed = match config_csv(&body).and_then(|csv| csv_cells(&csv, true)) {
+        Ok(parsed) => parsed,
+        Err(message) => return Json(json!({"error":"validation_error","message":message}))
+            .into_response_with_status(StatusCode::BAD_REQUEST),
     };
-    let parsed = csv_cells(&decode_config_csv_bytes(&bytes));
     if parsed.is_empty() {
         return Json(json!({"revision":0,"changes":[]})).into_response();
     }
     let norm_header = |s: &str| s.trim().to_lowercase().replace(char::is_whitespace, "");
     let headers: Vec<String> = parsed[0].iter().map(|x| norm_header(x)).collect();
-    let existing = match a.store.get_doc(&key) {
-        Ok(x) => x,
+    let [existing, (_, groups)] = match a.store.get_docs([key.as_str(), "groups"]) {
+        Ok(docs) => docs,
         Err(e) => return api_error(e),
     };
+    let groups = match read_groups(&groups) {
+        Ok(groups) => groups,
+        Err(error) => return api_error(error),
+    };
+    let mut group_codes = GroupCodes::new(&groups);
     let roster = if key == "aliases" {
         a.store.get_doc("roster").map(|x| x.1).unwrap_or(json!([]))
     } else {
@@ -3311,16 +3354,15 @@ async fn api_config_import_preview(
         if cells.iter().all(|x| x.trim().is_empty()) {
             continue;
         }
-        let get = |names: &[&str]| -> String {
+        let raw = |names: &[&str]| -> &str {
             headers
                 .iter()
                 .position(|h| names.contains(&h.as_str()))
                 .and_then(|idx| cells.get(idx))
-                .cloned()
+                .map(String::as_str)
                 .unwrap_or_default()
-                .trim()
-                .into()
         };
+        let get = |names: &[&str]| -> String { raw(names).trim().into() };
         let mut action = "Reject";
         let mut note = String::new();
         let mut before = Value::Null;
@@ -3369,7 +3411,20 @@ async fn api_config_import_preview(
             } else {
                 let pos = existing_pos;
                 let pinyin = get(&["pinyin/拼音", "pinyin", "拼音"]);
-                let group = get(&["group/分组", "group", "分组"]);
+                let raw_group = raw(&["group/分组", "group", "分组"]);
+                let group = if raw_group.trim().is_empty() {
+                    None
+                } else if is_clear_token(raw_group) {
+                    Some(String::new())
+                } else {
+                    match group_codes.roster_group(raw_group) {
+                        Ok(group) => Some(group),
+                        Err(message) => {
+                            changes.push(json!({"row":i+1,"action":"Reject","id":id.unwrap_or_default(),"before":pos.map(|p| &next[p]),"after":null,"notes":message,"aliasImpact":0}));
+                            continue;
+                        }
+                    }
+                };
                 let active = get(&["active/启用", "active", "启用"]);
                 let (obj, act) = if let Some(pos) = pos {
                     let mut o = next[pos].as_object().cloned().unwrap_or_default();
@@ -3377,7 +3432,7 @@ async fn api_config_import_preview(
                     if !pinyin.is_empty() {
                         o.insert("pinyin".into(), json!(pinyin));
                     }
-                    if !group.is_empty() {
+                    if let Some(group) = group {
                         o.insert("group".into(), json!(group));
                     }
                     if !active.is_empty() {
@@ -3407,7 +3462,7 @@ async fn api_config_import_preview(
                             ("personId".into(), json!(id)),
                             ("canonicalName".into(), json!(name)),
                             ("pinyin".into(), json!(py)),
-                            ("group".into(), json!(group)),
+                            ("group".into(), json!(group.unwrap_or_default())),
                             ("active".into(), json!(active_on)),
                         ]),
                         "Add",
@@ -3533,6 +3588,9 @@ async fn api_config_import_commit(
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
+    if key == "groups" {
+        return group_csv_commit(&a.store, &body);
+    }
     if !["roster", "aliases"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -3551,31 +3609,12 @@ async fn api_config_import_commit(
         )
             .into_response();
     }
-    let mut docs = vec![(key.clone(), revision, value.clone())];
     if key == "roster" {
-        let ids: std::collections::HashSet<i64> = value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x["personId"].as_i64().or_else(|| x["id"].as_i64()))
-            .collect();
-        match a.store.get_doc("aliases") {
-            Ok((ar, aliases)) => {
-                let filtered: Vec<Value> = aliases
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|x| ids.contains(&x["personId"].as_i64().unwrap_or(-1)))
-                    .cloned()
-                    .collect();
-                docs.push(("aliases".into(), ar, json!(filtered)));
-            }
-            Err(e) => return api_error(e),
-        }
+        return save_group_references(&a.store, &key, revision, value.clone());
     }
-    match a.store.put_docs_atomic(&docs, now()) {
-        Ok(Ok(revisions)) => Json(json!({"revision":revisions[0],"value":value})).into_response(),
-        Ok(Err((_, actual))) => Json(json!({"error":"stale_revision","revision":actual}))
+    match a.store.put_doc(&key, revision, value, now()) {
+        Ok(Ok(revision)) => Json(json!({"revision":revision,"value":value})).into_response(),
+        Ok(Err(actual)) => Json(json!({"error":"stale_revision","revision":actual}))
             .into_response_with_status(StatusCode::CONFLICT),
         Err(e) => api_error(e),
     }
@@ -3674,7 +3713,10 @@ async fn api_record(
             v
         })
         .collect::<Vec<_>>();
-    let docs = json!({"roster":a.store.get_doc("roster").map(|x|x.1).unwrap_or(Value::Null),"aliases":a.store.get_doc("aliases").map(|x|x.1).unwrap_or(Value::Null),"profiles":a.store.get_doc("profiles").map(|x|x.1).unwrap_or(Value::Null),"settings":a.store.get_doc("settings").map(|x|x.1).unwrap_or(Value::Null)});
+    let docs = match record_config(&a.store, true) {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
     let state = a
         .store
         .get_state(&id)
@@ -3725,7 +3767,10 @@ async fn api_record_export(
         .iter()
         .map(|e| stored_event(&id, e))
         .collect::<Vec<_>>();
-    let config = json!({"roster":a.store.get_doc("roster").map(|x|x.1).unwrap_or(Value::Null),"aliases":a.store.get_doc("aliases").map(|x|x.1).unwrap_or(Value::Null),"profiles":a.store.get_doc("profiles").map(|x|x.1).unwrap_or(Value::Null)});
+    let config = match record_config(&a.store, false) {
+        Ok(config) => config,
+        Err(error) => return api_error(error),
+    };
     let (revision, mut state) = match a.store.get_state(&id) {
         Ok(v) => v,
         Err(e) => return api_error(e),
@@ -4232,7 +4277,10 @@ async fn api_export_records(State(a): State<App>, headers: HeaderMap) -> Respons
             .iter()
             .map(|e| stored_event(&m.instance_id, e))
             .collect();
-        let config = json!({"roster":a.store.get_doc("roster").map(|x|x.1).unwrap_or(Value::Null),"aliases":a.store.get_doc("aliases").map(|x|x.1).unwrap_or(Value::Null),"profiles":a.store.get_doc("profiles").map(|x|x.1).unwrap_or(Value::Null),"settings":a.store.get_doc("settings").map(|x|x.1).unwrap_or(Value::Null)});
+        let config = match record_config(&a.store, true) {
+            Ok(config) => config,
+            Err(error) => return api_error(error),
+        };
         let state = a
             .store
             .get_state(&m.instance_id)
@@ -4298,15 +4346,25 @@ async fn api_delete_records(
     }
     Json(json!({"deleted":deleted,"cleanupErrors":cleanup_errors})).into_response()
 }
+fn record_config(store: &Store, include_settings: bool) -> anyhow::Result<Value> {
+    let [(_, roster), (_, aliases), (_, profiles), (_, settings)] =
+        store.get_docs(["roster", "aliases", "profiles", "settings"])?;
+    let mut config = json!({"roster":roster,"aliases":aliases,"profiles":profiles});
+    if include_settings {
+        config["settings"] = settings;
+    }
+    Ok(config)
+}
+
 async fn api_export_backup(State(a): State<App>, headers: HeaderMap) -> Response {
     if let Some(r) = api_origin(&a, &headers) {
         return r;
     }
-    let docs = |k: &str| {
-        a.store
-            .get_doc(k)
-            .map(|x| x.1)
-            .unwrap_or(Value::Array(vec![]))
+    let [(_, roster), (_, aliases), (_, profiles), (_, settings), (_, groups)] = match a.store
+        .get_docs(["roster", "aliases", "profiles", "settings", "groups"])
+    {
+        Ok(docs) => docs,
+        Err(error) => return api_error(error),
     };
     let meetings = match a.store.meetings() {
         Ok(v) => v,
@@ -4330,7 +4388,7 @@ async fn api_export_backup(State(a): State<App>, headers: HeaderMap) -> Response
         };
         records.push(json!({"meeting":meeting,"events":events.iter().map(|e|stored_event(&m.instance_id,e)).collect::<Vec<_>>(),"state":state}));
     }
-    Json(json!({"version":3,"exportedAt":now(),"rosterPeople":docs("roster"),"aliasMappings":docs("aliases"),"attendanceProfiles":docs("profiles"),"settings":docs("settings"),"records":records})).into_response()
+    Json(json!({"version":3,"exportedAt":now(),"rosterPeople":roster,"aliasMappings":aliases,"attendanceProfiles":profiles,"rosterGroups":groups,"settings":settings,"records":records})).into_response()
 }
 async fn api_restore_backup(
     State(a): State<App>,
@@ -4379,10 +4437,16 @@ async fn api_restore_backup(
             emit_record_updated(&a, id);
         }
     }
-    Json(json!({"records":records.len(),"roster":docs[0].1.as_array().map_or(0, Vec::len),"aliases":docs[1].1.as_array().map_or(0, Vec::len),"profiles":docs[2].1.as_array().map_or(0, Vec::len),"cleanupErrors":cleanup_errors})).into_response()
+    Json(json!({"records":records.len(),"roster":docs[0].1.as_array().map_or(0, Vec::len),"aliases":docs[1].1.as_array().map_or(0, Vec::len),"profiles":docs[2].1.as_array().map_or(0, Vec::len),"groups":docs[4].1.as_array().map_or(0, Vec::len),"cleanupErrors":cleanup_errors})).into_response()
 }
 fn backup_counts(value: &Value) -> Value {
-    json!({"records":value["records"].as_array().or_else(||value["sessions"].as_array()).map_or(0, Vec::len),"roster":value["rosterPeople"].as_array().map_or(0, Vec::len),"aliases":value["aliasMappings"].as_array().map_or(0, Vec::len),"profiles":value["attendanceProfiles"].as_array().map_or(0, Vec::len)})
+    json!({"records":value["records"].as_array().or_else(||value["sessions"].as_array()).map_or(0, Vec::len),"roster":value["rosterPeople"].as_array().map_or(0, Vec::len),"aliases":value["aliasMappings"].as_array().map_or(0, Vec::len),"profiles":value["attendanceProfiles"].as_array().map_or(0, Vec::len),"groups":value["rosterGroups"].as_array().map_or(0, Vec::len)})
+}
+
+fn replacement_groups(body: &Value, roster: &Value, profiles: &Value) -> Result<Value, String> {
+    let mut groups = incoming_groups(body)?;
+    ensure_groups(roster, profiles, &mut groups);
+    Ok(json!(groups))
 }
 fn validate_full_backup(body: &Value) -> Result<(Vec<(String, Value)>, Vec<Value>), String> {
     let fields = [
@@ -4405,6 +4469,7 @@ fn validate_full_backup(body: &Value) -> Result<(Vec<(String, Value)>, Vec<Value
         }
         docs.push((key.to_owned(), value));
     }
+    docs.push(("groups".into(), replacement_groups(body, &docs[0].1, &docs[2].1)?));
     let records = if let Some(records) = body["records"].as_array() {
         records.clone()
     } else if let Some(sessions) = body["sessions"].as_array() {
@@ -4473,8 +4538,18 @@ async fn api_backup_preview(
     }
     let validated = validate_full_backup(&body);
     let errors: Vec<String> = validated.as_ref().err().cloned().into_iter().collect();
-    let incoming = backup_counts(&body);
-    let current = json!({"records":a.store.meetings().map_or(0,|v|v.len()),"roster":a.store.get_doc("roster").map_or(0,|v|v.1.as_array().map_or(0,Vec::len)),"aliases":a.store.get_doc("aliases").map_or(0,|v|v.1.as_array().map_or(0,Vec::len)),"profiles":a.store.get_doc("profiles").map_or(0,|v|v.1.as_array().map_or(0,Vec::len))});
+    let mut incoming = backup_counts(&body);
+    if let Ok((docs, _)) = &validated {
+        incoming["groups"] = json!(docs[4].1.as_array().map_or(0, Vec::len));
+    }
+    let [(_, roster), (_, aliases), (_, profiles), (_, groups)] = match a.store
+        .get_docs(["roster", "aliases", "profiles", "groups"])
+    {
+        Ok(docs) => docs,
+        Err(error) => return api_error(error),
+    };
+    let count = |value: &Value| value.as_array().map_or(0, Vec::len);
+    let current = json!({"records":a.store.meetings().map_or(0,|v|v.len()),"roster":count(&roster),"aliases":count(&aliases),"profiles":count(&profiles),"groups":count(&groups)});
     Json(json!({"version":3,"exportedAt":body["exportedAt"],"current":current,"backup":incoming,"errors":errors})).into_response()
 }
 async fn api_clear_local_data(State(a): State<App>, headers: HeaderMap) -> Response {
@@ -4490,18 +4565,20 @@ async fn api_clear_local_data(State(a): State<App>, headers: HeaderMap) -> Respo
     }
     let profile = json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true});
     match a.store.clear_all_with_counts(&profile, now()) {
-        Ok((records, roster, aliases, profiles)) => {
+        Ok((records, roster, aliases, profiles, groups)) => {
             let mut cleanup_errors = Vec::new();
             cleanup_jsonl_files(&a, &mut cleanup_errors);
             let captures = a.log_dir.parent().unwrap_or(&a.log_dir).join("captures");
             if let Err(e) = fs::remove_dir_all(&captures) { if e.kind()!=std::io::ErrorKind::NotFound { log::warn!("failed to clean captures folder: {e}"); cleanup_errors.push(json!({"instanceId":"captures","message":e.to_string()})); } }
             let _ = a.tx.send(json!({"type":"state_updated"}));
-            Json(json!({"records":records,"roster":roster,"aliases":aliases,"profiles":profiles,"cleanupErrors":cleanup_errors}))
+            Json(json!({"records":records,"roster":roster,"aliases":aliases,"profiles":profiles,"groups":groups,"cleanupErrors":cleanup_errors}))
                 .into_response()
         }
         Err(e) => api_error(e),
     }
 }
+const PRESET_DOC_KEYS: [&str; 5] = ["roster", "aliases", "profiles", "groups", "settings"];
+
 fn preset_documents(body: &Value) -> Result<Vec<(&'static str, &'static str, Value)>, String> {
     let version = body["version"]
         .as_u64()
@@ -4510,17 +4587,14 @@ fn preset_documents(body: &Value) -> Result<Vec<(&'static str, &'static str, Val
         return Err("Expected an AttendFlow v3 preset or backup.".into());
     }
     let mut docs = Vec::new();
-    for (key, field) in [
-        ("roster", "rosterPeople"),
-        ("aliases", "aliasMappings"),
-        ("profiles", "attendanceProfiles"),
-    ] {
+    for (key, field) in PRESET_DOC_KEYS.into_iter().zip(["rosterPeople", "aliasMappings", "attendanceProfiles"]) {
         let value = body.get(field).ok_or_else(|| format!("Missing {field}."))?;
         if let Some(error) = config_schema_error(key, value) {
             return Err(error);
         }
         docs.push((key, field, value.clone()));
     }
+    docs.push(("groups", "rosterGroups", replacement_groups(body, &docs[0].2, &docs[2].2)?));
     let mut person_ids = std::collections::HashSet::new();
     for person in body["rosterPeople"].as_array().unwrap() {
         let id = person["personId"].as_u64().ok_or("Roster entries must be objects with a person ID.")?;
@@ -4565,11 +4639,11 @@ async fn api_import_backup_preview(
     let mut current = serde_json::Map::new();
     let mut incoming = serde_json::Map::new();
     let mut revisions = serde_json::Map::new();
-    for (key, _, value) in docs {
-        let (revision, stored) = match a.store.get_doc(key) {
-            Ok(result) => result,
-            Err(error) => return api_error(error),
-        };
+    let snapshot = match a.store.get_docs(PRESET_DOC_KEYS) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return api_error(error),
+    };
+    for ((key, _, value), (revision, stored)) in docs.into_iter().zip(snapshot) {
         current.insert(key.into(), json!(stored.as_array().map_or(0, Vec::len)));
         incoming.insert(key.into(), json!(value.as_array().map_or(0, Vec::len)));
         revisions.insert(key.into(), json!(revision));
@@ -4589,19 +4663,20 @@ async fn api_import_backup(
         Ok(docs) => docs,
         Err(error) => return preset_validation_error(error),
     };
+    let snapshot = match a.store.get_docs(PRESET_DOC_KEYS) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return api_error(error),
+    };
     let mut docs = Vec::new();
     let mut counts = serde_json::Map::new();
-    for (key, field, value) in preset {
+    for ((key, field, value), (actual, _)) in preset.into_iter().zip(snapshot) {
         let revision = if let Some(revisions) = body.get("expectedRevisions") {
             let Some(revision) = revisions[key].as_u64() else {
                 return preset_validation_error(format!("Missing preview revision for {key}."));
             };
             revision
         } else {
-            match a.store.get_doc(key) {
-                Ok((revision, _)) => revision,
-                Err(error) => return api_error(error),
-            }
+            actual
         };
         counts.insert(field.into(), json!(value.as_array().map_or(0, Vec::len)));
         docs.push((key.to_owned(), revision, value));
@@ -5460,8 +5535,8 @@ async fn backup_import_revision_conflict_and_state_notification() {
     let preview_response = api.clone().oneshot(preview_req).await.unwrap();
     assert_eq!(preview_response.status(), StatusCode::OK);
     let preview: Value = serde_json::from_slice(&preview_response.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(preview["current"], json!({"roster":0,"aliases":0,"profiles":0}));
-    assert_eq!(preview["incoming"], json!({"roster":1,"aliases":1,"profiles":1}));
+    assert_eq!(preview["current"], json!({"roster":0,"aliases":0,"profiles":0,"groups":0}));
+    assert_eq!(preview["incoming"], json!({"roster":1,"aliases":1,"profiles":1,"groups":0}));
     assert_eq!(store.get_doc("roster").unwrap().0, 0);
     backup["expectedRevisions"] = preview["revisions"].clone();
     let committed = api.clone().oneshot(post_backup(endpoint, &backup)).await.unwrap();
@@ -5772,7 +5847,7 @@ fn exported_iso_session_start_and_end_times_import_as_milliseconds() {
 }
 
 #[test]
-fn profile_validation_rejects_bad_wildcards_thresholds_and_default_removal() {
+fn profile_validation_rejects_bad_thresholds_and_default_removal() {
     let store = Arc::new(
         Store::open(std::env::temp_dir().join(format!("zc-profile-validation-{}.db", now())))
             .unwrap(),
@@ -5805,11 +5880,6 @@ fn profile_validation_rejects_bad_wildcards_thresholds_and_default_removal() {
     assert!(validate_config(&app, "profiles", &renamed)
         .unwrap()
         .contains("name is locked"));
-    let mut wildcard = factory.clone();
-    wildcard[0]["includedSubgroups"] = json!(["team-**"]);
-    assert!(validate_config(&app, "profiles", &wildcard)
-        .unwrap()
-        .contains("wildcard"));
     let mut threshold = factory;
     threshold[0]["lateAfterMinutes"] = json!(0);
     assert!(validate_config(&app, "profiles", &threshold)

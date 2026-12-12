@@ -61,6 +61,7 @@
   import { formatMinutes } from "../lib/formatting";
   import MeetingProfileWorkspace from "./../lib/MeetingProfileWorkspace.svelte";
   import ConfigWorkspace from "./../lib/ConfigWorkspace.svelte";
+  import GroupsWorkspace from "../lib/GroupsWorkspace.svelte";
 </script>
 
 <nav class="config-nav" aria-label={t("配置页面标签", "Configuration tabs")}>
@@ -82,19 +83,31 @@
   >
     {t("名称匹配", "Name Matching")}
   </button>
+  <button class:active={$configTab === "groups"} onclick={() => ($configTab = "groups")}>
+    {t("分组", "Groups")}
+  </button>
 </nav>
 {#if $configTab === "profiles"}<MeetingProfileWorkspace
     profiles={$configs.profiles || []}
+    groups={$configs.groups || []}
     revision={$configRevision.profiles || 0}
     language={$language}
-    onSaved={loadConfig}
+  />{:else if $configTab === "groups"}<GroupsWorkspace
+    groups={$configs.groups || []}
+    roster={$configs.roster || []}
+    profiles={$configs.profiles || []}
+    revisions={{ groups: $configRevision.groups || 0, roster: $configRevision.roster || 0, profiles: $configRevision.profiles || 0 }}
+    language={$language}
+    exportLanguage={$settings.exportLanguage || "en"}
   />{:else}<ConfigWorkspace
     activeTab={$configTab === "aliases" ? "aliases" : "roster"}
     language={$language}
     exportLanguage={$settings.exportLanguage || "en"}
     roster={$configs.roster || []}
+    groups={$configs.groups || []}
     aliases={$configs.aliases || []}
     rosterRevision={$configRevision.roster || 0}
+    groupsRevision={$configRevision.groups || 0}
     aliasesRevision={$configRevision.aliases || 0}
     onSaved={loadConfig}
   />{/if}

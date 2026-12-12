@@ -1,4 +1,4 @@
-import type { MeetingProfile } from './models';
+import type { MeetingProfile, RosterGroup } from './models';
 
 export type ExampleConfigLanguage = 'zh-CN' | 'en';
 
@@ -18,6 +18,7 @@ export interface ExampleAliasSeedRow {
 
 export interface ExampleConfigBundle {
   profiles: MeetingProfile[];
+  rosterGroups: RosterGroup[];
   rosterPeople: ExampleRosterSeedRow[];
   aliasMappings: ExampleAliasSeedRow[];
 }
@@ -36,10 +37,10 @@ export const EXAMPLE_PROFILE_EDITOR_PLACEHOLDERS: Record<
   en: {
     name: 'e.g., Staff Meeting',
     description: 'e.g., Count only this group. No lateness rules.',
-    includedSubgroups: 'e.g., Staff-* (wildcards supported)',
+    includedSubgroups: 'e.g., STAFF-* (wildcards supported)',
     meetingIds: 'e.g., 1234567890',
     topicKeywords: 'e.g., All Hands, Weekly',
-    groupSortOrder: 'Staff-Admin\nStaff-Teachers\nStaff-Support',
+    groupSortOrder: 'STAFF-ADM\nSTAFF-TCH\nSTAFF-SUP',
   },
   'zh-CN': {
     name: '例：员工会议',
@@ -52,20 +53,28 @@ export const EXAMPLE_PROFILE_EDITOR_PLACEHOLDERS: Record<
 };
 
 const ENGLISH_BUNDLE: ExampleConfigBundle = {
+  rosterGroups: [
+    { code: 'STAFF-ADM', name: 'Administrative staff' },
+    { code: 'STAFF-TCH', name: 'Teaching staff' },
+    { code: 'STAFF-SUP', name: 'Support staff (IT, facilities)' },
+    { code: 'STU-HS', name: 'High school students' },
+    { code: 'STU-MS', name: 'Middle school students' },
+    { code: 'STU-ES', name: 'Elementary school students' },
+  ],
   profiles: [
     {
       id: 'example-staff-meetings',
       name: 'Staff Meetings',
       description:
         'Meeting for staff members only, exclude attendance for students. No lateness rules.',
-      includedSubgroups: ['Staff-*'],
+      includedSubgroups: ['STAFF-*'],
       lateAfterMinutes: 99999,
       returnWindowMinutes: 99999,
       meetingIds: [],
       topicKeywords: ['Staff'],
       specialParticipants: [],
       blacklist: [],
-      groupSortOrder: ['Staff-Admin', 'Staff-Teachers', 'Staff-Support'],
+      groupSortOrder: ['STAFF-ADM', 'STAFF-TCH', 'STAFF-SUP'],
       active: true,
       isDefault: false,
     },
@@ -74,7 +83,7 @@ const ENGLISH_BUNDLE: ExampleConfigBundle = {
       name: 'Student Meeting',
       description:
         'Meeting for students and teachers only, exclude attendance tracking for other groups. Lateness rules apply.',
-      includedSubgroups: ['Staff-Teachers', 'Students-*'],
+      includedSubgroups: ['STAFF-TCH', 'STU-*'],
       lateAfterMinutes: 5,
       returnWindowMinutes: 5,
       meetingIds: [],
@@ -82,9 +91,9 @@ const ENGLISH_BUNDLE: ExampleConfigBundle = {
       specialParticipants: [],
       blacklist: [],
       groupSortOrder: [
-        'Students-HighSchool',
-        'Students-MiddleSchool',
-        'Students-ElementarySchool',
+        'STU-HS',
+        'STU-MS',
+        'STU-ES',
       ],
       active: true,
       isDefault: false,
@@ -100,7 +109,7 @@ const ENGLISH_BUNDLE: ExampleConfigBundle = {
       topicKeywords: ['All Hands', 'Town Hall'],
       specialParticipants: [],
       blacklist: [],
-      groupSortOrder: ['Staff-*', 'Students-*'],
+      groupSortOrder: ['STAFF-*', 'STU-*'],
       active: true,
       isDefault: false,
     },
@@ -126,84 +135,84 @@ const ENGLISH_BUNDLE: ExampleConfigBundle = {
       key: 'emma-reed',
       canonicalName: 'Emma Reed',
       pinyin: 'emmareed',
-      group: 'Staff-Admin',
+      group: 'STAFF-ADM',
       active: true,
     },
     {
       key: 'noah-brooks',
       canonicalName: 'Noah Brooks',
       pinyin: 'noahbrooks',
-      group: 'Staff-Admin',
+      group: 'STAFF-ADM',
       active: true,
     },
     {
       key: 'olivia-carter',
       canonicalName: 'Olivia Carter',
       pinyin: 'oliviacarter',
-      group: 'Staff-Teachers',
+      group: 'STAFF-TCH',
       active: true,
     },
     {
       key: 'liam-bennett',
       canonicalName: 'Liam Bennett',
       pinyin: 'liambennett',
-      group: 'Staff-Teachers',
+      group: 'STAFF-TCH',
       active: true,
     },
     {
       key: 'daniel-cruz',
       canonicalName: 'Daniel Cruz',
       pinyin: 'danielcruz',
-      group: 'Staff-Support',
+      group: 'STAFF-SUP',
       active: true,
     },
     {
       key: 'grace-morgan',
       canonicalName: 'Grace Morgan',
       pinyin: 'gracemorgan',
-      group: 'Staff-Support',
+      group: 'STAFF-SUP',
       active: true,
     },
     {
       key: 'ava-johnson',
       canonicalName: 'Ava Johnson',
       pinyin: 'avajohnson',
-      group: 'Students-HighSchool',
+      group: 'STU-HS',
       active: true,
     },
     {
       key: 'ethan-miller',
       canonicalName: 'Ethan Miller',
       pinyin: 'ethanmiller',
-      group: 'Students-HighSchool',
+      group: 'STU-HS',
       active: true,
     },
     {
       key: 'lily-nguyen',
       canonicalName: 'Lily Nguyen',
       pinyin: 'lilynguyen',
-      group: 'Students-MiddleSchool',
+      group: 'STU-MS',
       active: true,
     },
     {
       key: 'mason-lee',
       canonicalName: 'Mason Lee',
       pinyin: 'masonlee',
-      group: 'Students-MiddleSchool',
+      group: 'STU-MS',
       active: true,
     },
     {
       key: 'chloe-davis',
       canonicalName: 'Chloe Davis',
       pinyin: 'chloedavis',
-      group: 'Students-ElementarySchool',
+      group: 'STU-ES',
       active: true,
     },
     {
       key: 'lucas-young',
       canonicalName: 'Lucas Young',
       pinyin: 'lucasyoung',
-      group: 'Students-ElementarySchool',
+      group: 'STU-ES',
       active: true,
     },
   ],
@@ -224,6 +233,14 @@ const ENGLISH_BUNDLE: ExampleConfigBundle = {
 };
 
 const CHINESE_BUNDLE: ExampleConfigBundle = {
+  rosterGroups: [
+    { code: '员工-行政', name: '行政人员（校长室、教务处、财务）' },
+    { code: '员工-教师', name: '任课教师' },
+    { code: '员工-后勤', name: '后勤保障（信息技术、总务）' },
+    { code: '学生-高中', name: '高中部学生' },
+    { code: '学生-初中', name: '初中部学生' },
+    { code: '学生-小学', name: '小学部学生' },
+  ],
   profiles: [
     {
       id: 'example-staff-meetings-zh',

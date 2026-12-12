@@ -1,6 +1,7 @@
 export const DEFAULT_FILTER_SECTION_ORDER = ['expectation', 'group'];
 export const STATUS_ORDER = ['present', 'late', 'returnedAfterLongAbsence', 'leftEarly', 'missing'];
-import { groupKey } from './group-label';
+import { compareGroupCodes, groupIdentity, groupKey, groupPatternMatches, matchesGroupSearch } from './group-label';
+import type { RosterGroup } from './models';
 import { buildPinyin, matchesNameSearch, normalizeSearchName } from './name-search';
 
 export function cameraKey(row: any, basis: 'now' | 'ever' = 'ever'): 'on' | 'off' | 'unknown' {
@@ -10,24 +11,13 @@ export function cameraKey(row: any, basis: 'now' | 'ever' = 'ever'): 'on' | 'off
 }
 
 export function sortGroupsByProfilePatterns(groups: string[], patterns: string[] = []) {
-  const matches = (pattern: string, group: string) => {
-    const segments = pattern.trim().split('*'); const startsWildcard = pattern.trim().startsWith('*'); const endsWildcard = pattern.trim().endsWith('*');
-    let cursor = 0;
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i]; if (!segment) continue;
-      if (i === 0 && !startsWildcard) { if (!group.startsWith(segment)) return false; cursor = segment.length; continue; }
-      const found = group.indexOf(segment, cursor); if (found < 0) return false; cursor = found + segment.length;
-      if (i === segments.length - 1 && !endsWildcard) return cursor === group.length;
-    }
-    return endsWildcard || cursor === group.length;
-  };
-  const rank = (group: string) => patterns.findIndex((pattern) => matches(pattern, group));
+  const rank = (group: string) => patterns.findIndex((pattern) => groupPatternMatches(pattern, group));
   return [...groups].sort((a, b) => {
     const ar = rank(a), br = rank(b);
     if (ar >= 0 && br >= 0 && ar !== br) return ar - br;
     if (ar >= 0 && br < 0) return -1;
     if (ar < 0 && br >= 0) return 1;
-    return a.localeCompare(b, 'zh-CN');
+    return compareGroupCodes(a, b);
   });
 }
 
@@ -120,8 +110,8 @@ export function sortAttendanceRows(rows: any[], options: { sectionOrder?: string
   const compareNames = (a: any, b: any) => (nameKeys.get(a) ?? '').localeCompare(nameKeys.get(b) ?? '', 'zh-CN');
   return [...rows].sort((a, b) => {
     for (const section of activeSections) {
-      const aKey = section === 'camera' ? cameraKey(a, cameraBasis) : section === 'group' ? groupKey(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
-      const bKey = section === 'camera' ? cameraKey(b, cameraBasis) : section === 'group' ? groupKey(b.group) : (b.isExpected === false ? 'unexpected' : 'expected');
+      const aKey = section === 'camera' ? cameraKey(a, cameraBasis) : section === 'group' ? groupIdentity(a.group) : (a.isExpected === false ? 'unexpected' : 'expected');
+      const bKey = section === 'camera' ? cameraKey(b, cameraBasis) : section === 'group' ? groupIdentity(b.group) : (b.isExpected === false ? 'unexpected' : 'expected');
       const order = section === 'camera' ? cameras : section === 'group' ? groups : expectations;
       const selected = section === 'camera' ? selectedCameras : section === 'group' ? selectedGroups : selectedExpectations;
       const diff = Number(selected.includes(bKey)) - Number(selected.includes(aKey)) || order.indexOf(aKey) - order.indexOf(bKey);
@@ -149,9 +139,12 @@ export function filterAttendanceRows(rows: any[], options: { status?: string; gr
   });
 }
 
-/** Search the canonical name and current and former Zoom names. */
-export function rowMatchesSearch(row: any, query: string) {
-  return matchesNameSearch(normalizeSearchName(query),
+/** Search participant names and, in roster mode, group codes and names. */
+export function rowMatchesSearch(row: any, query: string, groups?: readonly RosterGroup[], language = 'en') {
+  if (groups && matchesGroupSearch(row.group, groups, query, language)) return true;
+  const term = normalizeSearchName(query);
+  if (groups && query.trim() && !term) return false;
+  return matchesNameSearch(term,
     [row.canonicalName, row.zoomName, ...(Array.isArray(row.zoomNames) ? row.zoomNames : [])],
     [row.pinyin, row.zoomPinyin, row.canonicalPinyin]);
 }
