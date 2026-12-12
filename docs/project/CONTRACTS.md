@@ -1,6 +1,6 @@
 # Contracts (frozen)
 
-**v2.0, 2026-12-12, milestone RG:** adds §9–§13 (roster groups, D-018..D-023). §1–§8 are unchanged.
+**v2.1, 2026-12-12, milestone RG:** v2.0 added §9–§13 (roster groups, D-018..D-023); v2.1 adds §14, amendments after review RGC (D-024, D-025), which take precedence. §1–§8 are unchanged.
 
 **v1.4, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
 `REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013; v1.3 adds `state` prefix
@@ -367,3 +367,116 @@ Both apps, both languages:
   their exact entries to match.
 - Profile editor placeholders follow the same codes.
 - The ZH codes stay as they are; only names are added.
+
+## §14 Amendments after review RGC (v2.1, 2026-12-12, D-024..D-025)
+These rules **take precedence** over §9–§13 wherever the two differ.
+
+1. **History (RGC-01, D-024):**
+   - AttendFlow ended records keep their stored rows; a cascade never rewrites them.
+   - Desktop native records are re-derived from events plus the *current* config. That's
+     existing behavior and stays: after a rename, past Desktop records show the new code;
+     after a delete, its former members show as Ungrouped.
+   - Live sessions in both apps keep today's behavior: they re-derive from current config.
+     Because a cascade updates roster and profiles together, the live view stays
+     consistent.
+   - The Desktop Groups-tab confirm summary for rename and delete says: "Past records
+     show the change too" / "历史记录也会显示此更改".
+2. **Identity and Ungrouped (RGC-02):**
+   - Identity is the **trimmed** string (the engines' trim), compared case-sensitively.
+     This applies to counts, cascades, ensure-groups and tooltip lookup.
+   - Lowercase is used only for new-code collision checks and for search.
+   - `""`, whitespace-only and the exact sentinel `__UNGROUPED__` all mean Ungrouped and
+     are never derived as groups. New writes store `""` for Ungrouped, including
+     AttendFlow, which writes `__UNGROUPED__` today. Existing `__UNGROUPED__` values keep
+     working.
+   - Migration keeps legacy strings intact, apart from trimming for identity.
+   - Every member of a legacy case collision is flagged.
+   - A literal legacy roster code containing `*` is kept and flagged. In profile lists, an
+     entry with `*` is always a wildcard.
+   - Existing legacy codes can be selected in pickers and their names edited.
+   - Invalid **new** codes are rejected in ordinary saves and imports. Legacy values are
+     grandfathered on upgrade and in backup/restore.
+3. **Desktop atomicity and staleness (RGC-03):**
+   - `POST /api/groups/rename`, `POST /api/groups/delete` and the Groups CSV commit carry
+     `expectedRevisions: {groups, roster, profiles}` from the reviewed state. The server
+     recomputes the operation and checks and writes all three in one `put_docs_atomic`
+     transaction.
+   - Success: `200 {"revisions":{"groups":n,"roster":n,"profiles":n}}`.
+   - A stale revision: `409 {"error":"stale_revision","key":"<doc>","revision":n}` with no
+     writes. The UI reloads and asks again.
+   - A taken code: `409 {"error":"code_conflict"}`.
+   - `PUT /api/config/groups` may only add groups or edit names. Removing a group or
+     changing a code through it → 400.
+   - Roster and profile writes run ensure-groups in the same transaction.
+   - Every new route uses the existing `api_origin` guard.
+4. **Delete must not widen a profile's scope (RGC-04, D-025):**
+   - A delete is refused (`409 {"error":"would_widen_profile","profiles":[ids]}` on
+     Desktop; a blocking message in AttendFlow) when it would empty a profile's previously
+     non-empty `includedSubgroups`.
+   - The message names the profiles and says to change them first.
+   - Groups CSV `delete` rows hit by this rule are errors in the preview.
+   - Removing the code from `groupSortOrder` is always allowed and is listed separately in
+     the summary.
+5. **Backups and presets (RGC-05):**
+   - Backup `version` stays 3. Add an optional top-level `rosterGroups` to each app's
+     existing format.
+   - Full restore, and Desktop preset import, *replace* the groups list with the incoming
+     one (an empty list if it's missing), then run ensure-groups over the incoming roster
+     and profiles in the same transaction.
+   - A malformed array, or exact duplicate codes, → reject before any write. Legacy codes
+     and case variants are preserved.
+   - Preview counts include groups.
+   - Desktop preset `expectedRevisions` includes `groups`. Reset clears groups.
+   - The Desktop preset UI (`SettingsPage.svelte`) forwards `rosterGroups`.
+   - Record-import behavior is unchanged.
+6. **AttendFlow Dexie and sync (RGC-06):**
+   - Upgrade both existing Dexie databases (main and companion-meeting) in place with a
+     new version that adds `rosterGroups`.
+   - Main owns durable group edits.
+   - `CONFIG_SNAPSHOT` includes `rosterGroups`, read in the same read transaction as
+     roster, profiles and `configVersion`.
+   - Group-affecting writes and the `configVersion` bump commit in one transaction.
+   - Meeting replaces its list from the snapshot and runs ensure-groups in the same apply
+     transaction. A snapshot without the field (older sender) → derive.
+   - Main keeps authority over the version comparison. Firestore is not involved.
+7. **Profile pattern syntax (RGC-07):**
+   - Chip entries are single tokens. Only ASCII comma and newline split pasted text in a
+     chip input. The other separators in §10 are restrictions on codes, not delimiters.
+   - Existing tokens are preserved unchanged through edits.
+   - An exact token is validated as a code, with the legacy exception.
+   - A new wildcard token uses one grammar in both apps: `*` is the only operator, and
+     consecutive `*` are treated as one. Desktop's current rejection of `?`, `[]`, `{}`
+     and `**` is relaxed to this grammar for new tokens only where needed to stay
+     consistent.
+   - Warnings and wildcard tooltips use each app's runtime matcher.
+8. **CSV (RGC-08):**
+   - Groups CSV: comma-delimited, quoted cells preserved (no global `，` rewrite on this
+     path).
+   - Export headers are `code,name` (EN) or `分组代码,分组名称` (ZH). `delete`/`删除` is an
+     optional import column.
+   - Matching: exact stored code first, then a unique lowercase match. An ambiguous match,
+     a repeated target or an unrecognized non-blank delete flag is an error.
+   - A blank name keeps the current name.
+   - Roster CSV keeps its `group`/`分组` headers. In both apps a blank group cell on an
+     update keeps the current group. `__UNGROUPED__`, `未分组` or `Ungrouped` explicitly
+     clear it (AttendFlow changes its current blank-clears behavior).
+   - AttendFlow's `，` rewrite must no longer corrupt quoted group values.
+9. **More surfaces (RGC-09):**
+   - Group filter options also include codes found in the displayed rows, so historical
+     codes that are no longer in config still appear.
+   - Tooltip and search lookups are by exact code, falling back to the code alone when
+     there is no name.
+   - Desktop: the record detail group mapping (today it maps by `name`), the combined
+     roster search and the record profile summary.
+   - AttendFlow: the reconciliation roster picker (`SearchableRosterSelect`), live and
+     record profile summaries, the archive analytics group column and search, and the
+     roster/profile import previews.
+   - Exact chip selection stays keyed by code.
+10. **Example data (RGC-10):**
+    - An exact example code updates that group's name.
+    - A case-only collision with an existing code aborts the whole seed with a conflict
+      message.
+    - Existing roster, alias and profile seed-collision behavior is unchanged
+      (AttendFlow's seed stays append-only for those).
+    - Both Desktop example-data entry points (`api.ts`) send `rosterGroups`, and it's
+      committed with the rest of the seed.

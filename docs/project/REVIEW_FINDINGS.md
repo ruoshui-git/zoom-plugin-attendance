@@ -56,3 +56,17 @@ Every finding is recorded with its severity, its disposition and the change that
 | ZR6-02 | Nit | A failed first web launch leaves the timeout thread sleeping until the 5-min deadline | Deferred: bounded, needs repeated ShellExecute failures | — |
 | ZR6-03 | Pre-existing | Developer `auth login`: a callback accepted just before the CLI deadline can get 200 while the CLI exits | Deferred: developer-only command, millisecond window; retry works | — |
 | ZR6-04 | Pre-existing | Hidden loopback receiver accepts an HTTP/1.1 head with missing/duplicate `Host` (completes ZR1-06) | Deferred: loopback is a hidden developer setting bound to 127.0.0.1; a local process could already read the code | — |
+
+## RGC: independent review of contract v2.0 (codex_ws5 / gpt-6.2-sol, task `f27da14b`, 2026-12-12)
+| ID | Sev | Finding | Disposition |
+|---|---|---|---|
+| RGC-01 | High | Desktop derives records from current config; "history untouched" was unattainable as written | Contract §14.1, D-024 |
+| RGC-02 | High | Trim identity, `__UNGROUPED__`, legacy `*`/case variants | §14.2 |
+| RGC-03 | High | Stale confirmations; whole-list PUT bypass; atomicity | §14.3 |
+| RGC-04 | High | Deleting the last included group widens scope to all | §14.4, D-025 (refuse) |
+| RGC-05 | High | Backup/preset compatibility; preset UI drops unknown fields | §14.5 |
+| RGC-06 | Medium | Dexie sync is CONFIG_SNAPSHOT; needs consistent read | §14.6 |
+| RGC-07 | Medium | Pattern vs code syntax, separators | §14.7 |
+| RGC-08 | Medium | CSV `，` rewrite, blank-group semantics, ambiguous match | §14.8 |
+| RGC-09 | Medium | Missed surfaces; historical filter options | §14.9 |
+| RGC-10 | Low | Example seed collisions | §14.10 |

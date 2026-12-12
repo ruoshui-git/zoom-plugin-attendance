@@ -135,3 +135,16 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 ## D-023: Group search matches code or name (2026-12-12)
 - **Decision:** every search box or filter over groups matches either the code or the name, ignoring case.
 - **Approved by:** owner (added 2026-12-12).
+
+## D-024: Desktop history follows current config; AttendFlow history keeps stored rows (2026-12-12)
+- **Decision:**
+  - Desktop native records stay derived from events plus the current config, which is existing behavior for every roster or profile edit. So a code change or delete shows in past Desktop records, and the confirm summary says so.
+  - AttendFlow's stored rows for ended records are never rewritten.
+- **Why:** freezing per-record config snapshots on Desktop would be a redesign of record derivation (RGC-01) for little gain: after a rename, the group is the same group.
+- **Rejected:** snapshotting the roster and profiles into each Desktop record before a cascade.
+- **Approved by:** root. Reported to the owner because the plan said past records keep the old code.
+
+## D-025: Deleting a group can't widen a profile's scope (2026-12-12)
+- **Decision:** refuse a delete that would empty a profile's non-empty `includedSubgroups`, because an empty list means "all groups". The user edits the profile first (contract §14.4).
+- **Rejected:** a warning plus confirm (RGC-04's proposal), because one click would silently change who counts as expected.
+- **Approved by:** root (refines D-022).
