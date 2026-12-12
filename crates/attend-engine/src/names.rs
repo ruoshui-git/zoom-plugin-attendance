@@ -188,9 +188,13 @@ pub fn profile_includes_group(patterns: &[String], group: &str) -> bool {
     patterns.is_empty()
         || patterns
             .iter()
-            .any(|p| wildcard_match(p.trim(), group.trim()))
+            .any(|pattern| group_pattern_matches(pattern, group))
 }
-fn wildcard_match(pattern: &str, value: &str) -> bool {
+
+/// Match one profile pattern against a group using the attendance engine's rules.
+pub fn group_pattern_matches(pattern: &str, value: &str) -> bool {
+    let pattern = pattern.trim();
+    let value = value.trim();
     if pattern.is_empty() {
         return false;
     }

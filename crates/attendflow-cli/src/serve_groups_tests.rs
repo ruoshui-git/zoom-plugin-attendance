@@ -7,6 +7,7 @@ use axum::{body::Body, http::Request, http::StatusCode, Router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use tokio::sync::broadcast::error::TryRecvError;
 use tower::ServiceExt;
 
 const GROUPS: &str = "/api/config/groups";
@@ -74,8 +75,10 @@ async fn startup_and_group_put_keep_legacy_identities_and_enforce_edit_rules() {
     assert_eq!(migrated[1].1, roster);
     assert_eq!(migrated[2].1, profiles);
     let api = api(&app);
+    let mut subscriber = app.tx.subscribe();
     let (status, fetched) = call_json(&api, "GET", GROUPS, Value::Null).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(
         fetched["value"],
         json!([
@@ -98,6 +101,10 @@ async fn startup_and_group_put_keep_legacy_identities_and_enforce_edit_rules() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        subscriber.try_recv().unwrap(),
+        json!({"type":"config_changed"})
+    );
     assert_eq!(
         result["value"][0],
         json!({"code":" Team ","name":"Updated"})
@@ -145,6 +152,7 @@ async fn startup_and_group_put_keep_legacy_identities_and_enforce_edit_rules() {
         StatusCode::CONFLICT
     );
     assert_eq!(docs(&app.store), saved);
+    assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
 }
 
 #[tokio::test]
@@ -666,17 +674,31 @@ async fn group_csv_rejects_the_row_that_would_empty_profile_scope() {
     put(
         &app.store,
         "roster",
-        &json!([{"personId":1,"canonicalName":"First","group":" A "}]),
+        &json!([
+            {"personId":1,"canonicalName":"First","group":" A "},
+            {"personId":2,"canonicalName":"Second","group":"A","active":false},
+            {"personId":3,"canonicalName":"Third","group":"a","active":false}
+        ]),
     );
     put(
         &app.store,
         "profiles",
-        &json!([profile(
-            "p",
-            "Only two",
-            json!(["A", "B"]),
-            json!(["A", "B*"])
-        )]),
+        &json!([
+            profile(
+                "p",
+                "Only two",
+                json!([" A ", "B"]),
+                json!(["A", "A**", "B*"])
+            ),
+            profile(
+                "wild",
+                "Wildcard",
+                json!([" A** ", "a*", " A** "]),
+                json!(["*"])
+            ),
+            profile("lower", "Lowercase", json!(["a"]), json!(["a"])),
+            profile("sort", "Sort only", json!([]), json!([" A "])),
+        ]),
     );
     migrate_groups(&app.store).unwrap();
     let api = api(&app);
@@ -685,12 +707,27 @@ async fn group_csv_rejects_the_row_that_would_empty_profile_scope() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(plan["changes"][0]["action"], "Delete");
     assert!(plan["changes"][0]["after"].is_null());
+    assert_eq!(
+        plan["changes"][0]["impact"],
+        json!({"total":2,"inactive":1,"affected":[
+            {"id":"p","name":"Only two","scope":true,"sort":true,"losses":[
+                {"field":"groupSortOrder","token":"A**"}
+            ]},
+            {"id":"wild","name":"Wildcard","scope":false,"sort":false,"losses":[
+                {"field":"includedSubgroups","token":" A** "},
+                {"field":"groupSortOrder","token":"*"}
+            ]},
+            {"id":"sort","name":"Sort only","scope":false,"sort":true,"losses":[]}
+        ]})
+    );
     assert_eq!(plan["changes"][1]["action"], "Reject");
     assert!(plan["changes"][1]["notes"]
         .as_str()
         .unwrap()
         .contains("Only two"));
     assert_eq!(plan["changes"][2]["action"], "Reject");
+    assert!(plan["changes"][1].get("impact").is_none());
+    assert!(plan["changes"][2].get("impact").is_none());
     assert_eq!(docs(&app.store)[1].1[0]["group"], " A ");
     assert_eq!(
         call_json(
@@ -704,10 +741,15 @@ async fn group_csv_rejects_the_row_that_would_empty_profile_scope() {
         StatusCode::OK
     );
     let saved = docs(&app.store);
-    assert_eq!(saved[0].1, json!([{"code":"B","name":""}]));
+    assert_eq!(
+        saved[0].1,
+        json!([{"code":"a","name":""},{"code":"B","name":""}])
+    );
     assert_eq!(saved[1].1[0]["group"], "");
+    assert_eq!(saved[1].1[1]["group"], "");
+    assert_eq!(saved[1].1[2]["group"], "a");
     assert_eq!(saved[2].1[0]["includedSubgroups"], json!(["B"]));
-    assert_eq!(saved[2].1[0]["groupSortOrder"], json!(["B*"]));
+    assert_eq!(saved[2].1[0]["groupSortOrder"], json!(["A**", "B*"]));
     assert_eq!(
         call_json(
             &api,
@@ -720,6 +762,63 @@ async fn group_csv_rejects_the_row_that_would_empty_profile_scope() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(docs(&app.store), saved);
+}
+
+#[tokio::test]
+async fn bridge_subscribers_receive_one_event_per_committed_group_cascade() {
+    let (app, _) = deletion_test_app("rg-bridge");
+    put(
+        &app.store,
+        "groups",
+        &json!([{"code":"A","name":""},{"code":"B","name":""},{"code":"Lock","name":""}]),
+    );
+    put(
+        &app.store,
+        "profiles",
+        &json!([profile("p", "Locked scope", json!(["Lock"]), json!([]))]),
+    );
+    let api = api(&app);
+    let mut subscriber = app.tx.subscribe();
+    let initial = revisions(&app.store);
+    let csv = "code,name,delete\nB,,yes";
+    for (uri, body, expected) in [
+        (
+            RENAME,
+            json!({"from":"A","to":"Renamed","expectedRevisions":{"groups":0,"roster":0,"profiles":0}}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            DELETE,
+            json!({"code":"Lock","expectedRevisions":initial}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            CSV_COMMIT,
+            json!({"csv":"code,name,delete\nLock,,yes","expectedRevisions":initial}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (CSV_PREVIEW, json!({"csv":csv}), StatusCode::OK),
+    ] {
+        assert_eq!(call_json(&api, "POST", uri, body).await.0, expected);
+        assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(revisions(&app.store), initial);
+    }
+    for (uri, mut body) in [
+        (RENAME, json!({"from":"A","to":"Renamed"})),
+        (DELETE, json!({"code":"Renamed"})),
+        (CSV_COMMIT, json!({"csv":csv})),
+    ] {
+        body["expectedRevisions"] = revisions(&app.store);
+        let (status, response) = call_json(&api, "POST", uri, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            subscriber.try_recv().unwrap(),
+            json!({"type":"config_changed"})
+        );
+        assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(revisions(&app.store), response["revisions"]);
+    }
+    assert_eq!(docs(&app.store)[0].1, json!([{"code":"Lock","name":""}]));
 }
 
 #[tokio::test]
@@ -768,7 +867,11 @@ async fn roster_csv_blank_preserves_groups_and_explicit_tokens_clear_them() {
 #[tokio::test]
 async fn roster_csv_export_round_trips_ungrouped_and_legacy_assignments() {
     for (language, localized, header) in [
-        ("en", "Ungrouped", "id,canonicalName,pinyin,group,active,delete"),
+        (
+            "en",
+            "Ungrouped",
+            "id,canonicalName,pinyin,group,active,delete",
+        ),
         ("zh-TW", "未分组", "id,姓名,拼音,分组,启用,删除"),
     ] {
         for collision in [false, true] {
@@ -800,8 +903,15 @@ async fn roster_csv_export_round_trips_ungrouped_and_legacy_assignments() {
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
             let csv = std::str::from_utf8(&bytes).unwrap();
             assert!(csv.starts_with(&format!("\u{feff}{header}\r\n")));
-            let clear = if collision { "__UNGROUPED__" } else { localized };
-            for (id, name) in ["Missing", "Empty", "Whitespace", "Sentinel"].iter().enumerate() {
+            let clear = if collision {
+                "__UNGROUPED__"
+            } else {
+                localized
+            };
+            for (id, name) in ["Missing", "Empty", "Whitespace", "Sentinel"]
+                .iter()
+                .enumerate()
+            {
                 assert!(csv.contains(&format!("{},{name},,{clear},true,\r\n", id + 1)));
             }
             assert!(csv.contains("5,\"旧，名\",\"quoted\"\"\nASCII,\",\"旧，组\",false,\r\n"));
@@ -834,11 +944,13 @@ async fn roster_csv_export_round_trips_ungrouped_and_legacy_assignments() {
                 assert_eq!(change["after"]["group"], *group);
             }
             assert_eq!(
-                call_json(&api, "POST", "/api/config/roster/import/commit", plan).await.0,
+                call_json(&api, "POST", "/api/config/roster/import/commit", plan)
+                    .await
+                    .0,
                 StatusCode::OK
             );
-            let saved = docs(&app.store)[1].1.clone();
-            let saved = saved.as_array().unwrap();
+            let saved = docs(&app.store);
+            let saved = saved[1].1.as_array().unwrap();
             for (person, group) in saved.iter().zip(expected) {
                 assert_eq!(person["group"], group);
             }
@@ -851,6 +963,7 @@ async fn roster_csv_export_round_trips_ungrouped_and_legacy_assignments() {
 async fn backups_replace_groups_and_keep_old_cascade_revisions_stale_across_restore_and_reset() {
     let (app, _) = deletion_test_app("rg-backup");
     let api = api(&app);
+    let mut subscriber = app.tx.subscribe();
     let attendflow = json!({"schemaVersion":3,"sessions":[],
         "rosterPeople":[{"personId":1,"canonicalName":"Person","group":"Used"}],
         "attendanceProfiles":[{"id":"p","groupSortOrder":["Sort"]}],
@@ -860,9 +973,18 @@ async fn backups_replace_groups_and_keep_old_cascade_revisions_stale_across_rest
     let (status, plan) = call_json(&api, "POST", "/api/backup/preview", attendflow.clone()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(plan["backup"]["groups"], 5);
+    assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(
         call_json(&api, "POST", "/api/backup", attendflow).await.0,
         StatusCode::OK
+    );
+    assert_eq!(
+        subscriber.try_recv().unwrap(),
+        json!({"type":"config_changed"})
+    );
+    assert_eq!(
+        subscriber.try_recv().unwrap(),
+        json!({"type":"state_updated"})
     );
     let expected_before_restore = revisions(&app.store);
     let (_, exported) = call_json(&api, "GET", "/api/backup", Value::Null).await;
@@ -890,6 +1012,7 @@ async fn backups_replace_groups_and_keep_old_cascade_revisions_stale_across_rest
         );
         assert_eq!(docs(&app.store), before);
     }
+    assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
 
     let mut old = exported;
     old.as_object_mut().unwrap().remove("rosterGroups");
@@ -920,6 +1043,14 @@ async fn backups_replace_groups_and_keep_old_cascade_revisions_stale_across_rest
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reset["groups"], 2);
     assert_eq!(docs(&app.store)[0], (3, json!([])));
+    for expected in [
+        "config_changed",
+        "state_updated",
+        "config_changed",
+        "state_updated",
+    ] {
+        assert_eq!(subscriber.try_recv().unwrap(), json!({"type":expected}));
+    }
     assert_eq!(
         call_json(
             &api,
@@ -933,6 +1064,7 @@ async fn backups_replace_groups_and_keep_old_cascade_revisions_stale_across_rest
             json!({"error":"stale_revision","key":"groups","revision":3})
         )
     );
+    assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
 }
 
 #[tokio::test]
@@ -1066,6 +1198,7 @@ async fn group_and_backup_routes_reject_foreign_origins_before_handling_requests
     let (app, _) = deletion_test_app("rg-origins");
     let api = api(&app);
     let before = docs(&app.store);
+    let mut subscriber = app.tx.subscribe();
     for (method, uri) in [
         ("GET", GROUPS),
         ("PUT", GROUPS),
@@ -1096,6 +1229,7 @@ async fn group_and_backup_routes_reject_foreign_origins_before_handling_requests
         );
     }
     assert_eq!(docs(&app.store), before);
+    assert_eq!(subscriber.try_recv(), Err(TryRecvError::Empty));
     let req = Request::builder()
         .uri(GROUPS)
         .header("origin", format!("http://127.0.0.1:{}", app.port))

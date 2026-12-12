@@ -1,8 +1,11 @@
-use super::{api_error, api_origin, config_csv, csv_cells, now, App, JsonStatus};
+use super::{
+    api_error, api_origin, config_csv, csv_cells, emit_config_changed, now, App, JsonStatus,
+};
 use crate::groups::{
     ensure_groups, exact_pattern_code, group_identity, normalize_references, read_groups,
     validate_code, validate_name, GroupCodes, RosterGroup, PROFILE_GROUP_FIELDS,
 };
+use attend_engine::group_pattern_matches;
 use attend_store::Store;
 use axum::{
     extract::State,
@@ -60,15 +63,17 @@ impl GroupConfig {
         Ok(())
     }
 
-    fn commit(self, store: &Store) -> Result<Value, GroupError> {
+    fn commit(self, app: &App) -> Result<Value, GroupError> {
         let docs = [
             ("groups".into(), self.revisions.groups, json!(self.groups)),
             ("roster".into(), self.revisions.roster, self.roster),
             ("profiles".into(), self.revisions.profiles, self.profiles),
         ];
-        let revisions = store
+        let revisions = app
+            .store
             .put_docs_atomic(&docs, now())?
             .map_err(|(key, revision)| GroupError::Stale(key, revision))?;
+        emit_config_changed(app);
         Ok(json!({"revisions": GroupRevisions {
             groups: revisions[0], roster: revisions[1], profiles: revisions[2],
         }}))
@@ -124,6 +129,57 @@ impl GroupConfig {
         self.groups.remove(index);
         self.cascade(code, None);
         Ok(())
+    }
+
+    fn delete_impact(&self, code: &str) -> DeleteImpact {
+        let code = code.trim();
+        let mut total = 0;
+        let mut inactive = 0;
+        for person in self.roster.as_array().into_iter().flatten() {
+            if person["group"].as_str().and_then(group_identity) == Some(code) {
+                total += 1;
+                inactive += usize::from(person["active"] == false);
+            }
+        }
+        let affected = profile_rows(&self.profiles)
+            .filter_map(|profile| {
+                let patterns = |field: &str| profile[field].as_array().into_iter().flatten();
+                let scope = patterns("includedSubgroups").any(|entry| matches_exact(entry, code));
+                let sort = patterns("groupSortOrder").any(|entry| matches_exact(entry, code));
+                let losses: Vec<_> = PROFILE_GROUP_FIELDS
+                    .into_iter()
+                    .flat_map(|field| {
+                        let mut seen = HashSet::new();
+                        patterns(field)
+                            .filter_map(Value::as_str)
+                            .filter(move |token| {
+                                token.contains('*')
+                                    && seen.insert(*token)
+                                    && group_pattern_matches(token, code)
+                            })
+                            .map(move |token| PatternLoss {
+                                field,
+                                token: token.to_owned(),
+                            })
+                    })
+                    .collect();
+                if !scope && !sort && losses.is_empty() {
+                    return None;
+                }
+                Some(AffectedProfile {
+                    id: profile["id"].as_str()?.to_owned(),
+                    name: profile["name"].as_str().unwrap_or_default().to_owned(),
+                    scope,
+                    sort,
+                    losses,
+                })
+            })
+            .collect();
+        DeleteImpact {
+            total,
+            inactive,
+            affected,
+        }
     }
 
     fn cascade(&mut self, code: &str, replacement: Option<&str>) {
@@ -231,7 +287,8 @@ pub(super) fn migrate_groups(store: &Store) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn save_groups(store: &Store, revision: u64, value: &Value) -> Response {
+pub(super) fn save_groups(app: &App, revision: u64, value: &Value) -> Response {
+    let store = &app.store;
     mutation_response((|| {
         let (actual, stored) = store.get_doc("groups")?;
         if revision != actual {
@@ -273,16 +330,18 @@ pub(super) fn save_groups(store: &Store, revision: u64, value: &Value) -> Respon
         let revision = store
             .put_doc("groups", revision, &value, now())?
             .map_err(|actual| GroupError::Stale("groups".into(), actual))?;
+        emit_config_changed(app);
         Ok(json!({"revision":revision,"value":value}))
     })())
 }
 
 pub(super) fn save_group_references(
-    store: &Store,
+    app: &App,
     key: &str,
     revision: u64,
     mut value: Value,
 ) -> Response {
+    let store = &app.store;
     let result = (|| -> anyhow::Result<Response> {
         let mut config = GroupConfig::read(store)?;
         let (actual, old, other) = if key == "roster" {
@@ -349,7 +408,10 @@ pub(super) fn save_group_references(
             dependencies.push(("groups", config.revisions.groups));
         }
         Ok(match store.put_docs_checked(&docs, &dependencies, now())? {
-            Ok(revisions) => Json(json!({"revision":revisions[0],"value":value})).into_response(),
+            Ok(revisions) => {
+                emit_config_changed(app);
+                Json(json!({"revision":revisions[0],"value":value})).into_response()
+            }
             Err((conflict, actual)) if conflict == key => stale(actual),
             Err((conflict, actual)) => GroupError::Stale(conflict, actual).response(),
         })
@@ -387,7 +449,7 @@ pub(super) async fn api_group_rename(
         let mut config = GroupConfig::read(&a.store)?;
         config.check(body.expected_revisions)?;
         config.rename(&body.from, &body.to, body.name.as_deref())?;
-        config.commit(&a.store)
+        config.commit(&a)
     })())
 }
 
@@ -405,8 +467,30 @@ pub(super) async fn api_group_delete(
         let mut config = GroupConfig::read(&a.store)?;
         config.check(body.expected_revisions)?;
         config.delete(&body.code)?;
-        config.commit(&a.store)
+        config.commit(&a)
     })())
+}
+
+#[derive(Serialize)]
+struct DeleteImpact {
+    total: usize,
+    inactive: usize,
+    affected: Vec<AffectedProfile>,
+}
+
+#[derive(Serialize)]
+struct AffectedProfile {
+    id: String,
+    name: String,
+    scope: bool,
+    sort: bool,
+    losses: Vec<PatternLoss>,
+}
+
+#[derive(Serialize)]
+struct PatternLoss {
+    field: &'static str,
+    token: String,
 }
 
 #[derive(Serialize)]
@@ -417,6 +501,8 @@ struct CsvChange {
     before: Option<RosterGroup>,
     after: Option<RosterGroup>,
     notes: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    impact: Option<DeleteImpact>,
 }
 
 fn csv_plan(config: &mut GroupConfig, body: &Value) -> Result<Vec<CsvChange>, GroupError> {
@@ -470,6 +556,7 @@ fn csv_plan(config: &mut GroupConfig, body: &Value) -> Result<Vec<CsvChange>, Gr
             before: None,
             after: None,
             notes: String::new(),
+            impact: None,
         };
         let result = (|| -> Result<(), String> {
             let group = match (
@@ -500,6 +587,7 @@ fn csv_plan(config: &mut GroupConfig, body: &Value) -> Result<Vec<CsvChange>, Gr
             };
             if delete {
                 let group = group.ok_or("Group not found.")?;
+                let impact = config.delete_impact(&group.code);
                 config.delete(&group.code).map_err(|error| match error {
                     GroupError::WouldWiden(ids) => {
                         let labels = profile_rows(&config.profiles)
@@ -523,6 +611,7 @@ fn csv_plan(config: &mut GroupConfig, body: &Value) -> Result<Vec<CsvChange>, Gr
                     _ => "Group not found.".into(),
                 })?;
                 change.action = "Delete";
+                change.impact = Some(impact);
                 return Ok(());
             }
             let name = validate_name(get(name_col))?;
@@ -563,16 +652,16 @@ pub(super) fn group_csv_preview(store: &Store, body: &Value) -> Response {
     })())
 }
 
-pub(super) fn group_csv_commit(store: &Store, body: &Value) -> Response {
+pub(super) fn group_csv_commit(app: &App, body: &Value) -> Response {
     mutation_response((|| {
         let expected = serde_json::from_value(body["expectedRevisions"].clone())
             .map_err(|error| GroupError::invalid(format!("Invalid expectedRevisions: {error}")))?;
-        let mut config = GroupConfig::read(store)?;
+        let mut config = GroupConfig::read(&app.store)?;
         config.check(expected)?;
         let changes = csv_plan(&mut config, body)?;
         if !changes.iter().any(|change| change.action != "Reject") {
             return Err(GroupError::invalid("The CSV has no applicable group rows."));
         }
-        config.commit(store)
+        config.commit(app)
     })())
 }

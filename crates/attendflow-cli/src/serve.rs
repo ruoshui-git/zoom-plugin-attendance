@@ -2555,6 +2555,10 @@ mod tests {
         task.abort();
     }
 }
+fn emit_config_changed(a: &App) {
+    let _ = a.tx.send(json!({"type":"config_changed"}));
+}
+
 async fn api_get_config(
     State(a): State<App>,
     axum::extract::Path(key): axum::extract::Path<String>,
@@ -2575,6 +2579,7 @@ async fn api_get_config(
                 let mut rows = value.as_array().cloned().unwrap_or_default();
                 rows.push(json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true}));
                 if let Ok(Ok(next)) = a.store.put_doc("profiles", revision, &json!(rows), now()) {
+                    emit_config_changed(&a);
                     return Json(json!({"revision":next,"value":rows})).into_response();
                 }
             }
@@ -2602,7 +2607,7 @@ async fn api_put_config(
     };
     let val = body.get("value").cloned().unwrap_or(Value::Null);
     if key == "groups" {
-        return save_groups(&a.store, rev, &val);
+        return save_groups(&a, rev, &val);
     }
     if let Some(message) = validate_config(&a, &key, &val) {
         return (
@@ -2612,7 +2617,7 @@ async fn api_put_config(
             .into_response();
     }
     if matches!(key.as_str(), "roster" | "profiles") {
-        return save_group_references(&a.store, &key, rev, val);
+        return save_group_references(&a, &key, rev, val);
     }
     match a.store.put_doc(&key, rev, &val, now()) {
         Ok(Ok(revision)) => Json(json!({"revision":revision,"value":val})).into_response(),
@@ -2875,7 +2880,7 @@ async fn api_profiles_import_commit(
         )
             .into_response();
     }
-    save_group_references(&a.store, "profiles", rev, value.clone())
+    save_group_references(&a, "profiles", rev, value.clone())
 }
 async fn api_example_data_commit(
     State(a): State<App>,
@@ -3016,7 +3021,18 @@ async fn api_example_data_commit(
         ("profiles".into(), pr, profiles),
         ("groups".into(), gr, json!(groups)),
     ];
-    match a.store.put_docs_atomic(&docs,now()){Ok(Ok(_))=>Json(json!({"added":{"roster":new_roster.len(),"aliases":new_aliases.len(),"profiles":new_profiles.len()}})).into_response(),Ok(Err((key,_)))=>(StatusCode::CONFLICT,Json(json!({"message":format!("{key} changed during example import; retry") }))).into_response(),Err(e)=>api_error(e)}
+    match a.store.put_docs_atomic(&docs, now()) {
+        Ok(Ok(_)) => {
+            emit_config_changed(&a);
+            Json(json!({"added":{"roster":new_roster.len(),"aliases":new_aliases.len(),"profiles":new_profiles.len()}})).into_response()
+        }
+        Ok(Err((key, _))) => (
+            StatusCode::CONFLICT,
+            Json(json!({"message":format!("{key} changed during example import; retry")})),
+        )
+            .into_response(),
+        Err(e) => api_error(e),
+    }
 }
 
 // Configuration CSV workflows are kept in the companion so preview and commit
@@ -3603,7 +3619,7 @@ async fn api_config_import_commit(
         return r;
     }
     if key == "groups" {
-        return group_csv_commit(&a.store, &body);
+        return group_csv_commit(&a, &body);
     }
     if !["roster", "aliases"].contains(&key.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
@@ -3624,7 +3640,7 @@ async fn api_config_import_commit(
             .into_response();
     }
     if key == "roster" {
-        return save_group_references(&a.store, &key, revision, value.clone());
+        return save_group_references(&a, &key, revision, value.clone());
     }
     match a.store.put_doc(&key, revision, value, now()) {
         Ok(Ok(revision)) => Json(json!({"revision":revision,"value":value})).into_response(),
@@ -4440,6 +4456,7 @@ async fn api_restore_backup(
     if let Err(e) = a.store.replace_all(&docs, &records, now()) {
         return api_error(e);
     }
+    emit_config_changed(&a);
     let retained = records.iter().filter_map(|r|r["meeting"]["instanceId"].as_str()).collect::<std::collections::HashSet<_>>();
     let mut cleanup_errors = Vec::new();
     for id in old_ids.iter().filter(|id| !retained.contains(id.as_str())) {
@@ -4580,6 +4597,7 @@ async fn api_clear_local_data(State(a): State<App>, headers: HeaderMap) -> Respo
     let profile = json!({"id":"default-all","name":"All participants","description":"Factory default profile","includedSubgroups":[],"lateAfterMinutes":10,"returnWindowMinutes":8,"meetingIds":[],"topicKeywords":[],"groupSortOrder":[],"active":true,"isDefault":true});
     match a.store.clear_all_with_counts(&profile, now()) {
         Ok((records, roster, aliases, profiles, groups)) => {
+            emit_config_changed(&a);
             let mut cleanup_errors = Vec::new();
             cleanup_jsonl_files(&a, &mut cleanup_errors);
             let captures = a.log_dir.parent().unwrap_or(&a.log_dir).join("captures");
@@ -4696,7 +4714,11 @@ async fn api_import_backup(
         docs.push((key.to_owned(), revision, value));
     }
     match a.store.put_docs_atomic(&docs, now()) {
-        Ok(Ok(_)) => Json(json!({"imported":counts,"sessionsIgnored":backup_counts(&body)["records"]})).into_response(),
+        Ok(Ok(_)) => {
+            emit_config_changed(&a);
+            Json(json!({"imported":counts,"sessionsIgnored":backup_counts(&body)["records"]}))
+                .into_response()
+        }
         Ok(Err((key, revision))) => Json(json!({"error":"stale_revision","key":key,"revision":revision}))
             .into_response_with_status(StatusCode::CONFLICT),
         Err(error) => api_error(error),
@@ -5555,6 +5577,10 @@ async fn backup_import_revision_conflict_and_state_notification() {
     backup["expectedRevisions"] = preview["revisions"].clone();
     let committed = api.clone().oneshot(post_backup(endpoint, &backup)).await.unwrap();
     assert_eq!(committed.status(), StatusCode::OK);
+    assert_eq!(
+        updates.try_recv().unwrap(),
+        json!({"type":"config_changed"})
+    );
     assert_eq!(store.get_doc("settings").unwrap(), (1, saved_settings));
     assert_eq!(store.events("m1").unwrap()[0].payload, saved_event);
     let mut stale_backup = backup.clone();
@@ -5651,6 +5677,10 @@ async fn backup_import_revision_conflict_and_state_notification() {
     assert_eq!(
         api.clone().oneshot(req).await.unwrap().status(),
         StatusCode::CONFLICT
+    );
+    assert_eq!(
+        updates.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
     );
     let state = json!({"revision":0,"value":{"mode":"roster"}});
     let req = axum::http::Request::builder()
