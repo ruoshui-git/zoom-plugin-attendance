@@ -14,6 +14,7 @@
   export let pattern = false;
   export let placeholder = "";
   export let onPick: (codes: string[]) => void = () => {};
+  export let onSelect: () => void = () => {};
   export let onCreate: (code: string) => Promise<void> = async () => {};
 
   let host: HTMLDivElement;
@@ -66,7 +67,7 @@
   onDestroy(() => interaction++);
   function select(next: string | null) {
     if (pattern && next !== null) onPick([next]);
-    else value = next;
+    else { value = next; onSelect(); }
     close(true);
   }
   function addPatterns(text: string) {

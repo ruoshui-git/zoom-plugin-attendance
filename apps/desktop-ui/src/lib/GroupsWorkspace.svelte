@@ -43,8 +43,6 @@
   $: visible = groups.filter((group) => matchesGroupSearch(group.code, groups, search, language))
     .sort((a, b) => compareGroupCodes(a.code, b.code));
   $: usage = groupUsage(roster, profiles);
-  $: previewMatchesConfig = preview && Object.entries(preview.result.expectedRevisions)
-    .every(([key, revision]) => revisions[key as keyof GroupRevisions] === revision);
   $: applicable = preview?.result.changes.filter((change) => change.action !== "Reject").length ?? 0;
   $: blockers = review?.to === undefined ? review?.impact.affected.filter((item) => item.blocksDelete) ?? [] : [];
   $: title = panel === "edit" ? (original ? t("编辑分组", "Edit group") : t("添加分组", "Add group"))
@@ -197,11 +195,16 @@
 </script>
 
 <section class="panel">
-  <div class="toolbar">
+  <div class="panel-title">
     <h2>{t("分组", "Groups")}</h2>
-    <button class="primary" onclick={() => edit(null)}>{t("添加分组", "Add group")}</button>
-    <button onclick={startImport}>{t("导入 CSV", "Import CSV")}</button>
-    <a class="button" href={rosterGroupsCsvExportUrl(exportLanguage)} download>{t("导出 CSV", "Export CSV")}</a>
+    <div class="actions">
+      <button class="primary" onclick={() => edit(null)}><span aria-hidden="true">＋</span> {t("添加分组", "Add group")}</button>
+      <button onclick={startImport}>{t("导入 CSV", "Import CSV")}</button>
+      <a class="export-button" href={rosterGroupsCsvExportUrl(exportLanguage)} download>{t("导出 CSV", "Export CSV")}</a>
+      <span class="count-pill">{groups.length} {t("条记录", "records")}</span>
+    </div>
+  </div>
+  <div class="toolbar">
     <input type="search" bind:value={search} aria-label={t("搜索分组", "Search groups")} placeholder={t("搜索代码或名称", "Search code or name")} />
   </div>
   <div class="table-wrap">
@@ -281,20 +284,23 @@
       <thead><tr><th>{t("行", "Row")}</th><th>{t("操作", "Action")}</th><th>{t("分组代码", "Group code")}</th>
         <th>{t("导入前的名称", "Previous name")}</th><th>{t("导入后的名称", "New name")}</th><th>{t("说明", "Notes")}</th></tr></thead>
       <tbody>{#each preview.result.changes as change}
-        {@const impact = previewMatchesConfig && change.action === "Delete" ? groupImpact(groupIdentity(change.before?.code ?? change.code), roster, profiles) : null}
+        {@const impact = change.action === "Delete" ? change.impact : undefined}
+        {@const displayedGroup = change.after ?? change.before}
         <tr class:rejected={change.action === "Reject"}><td>{change.row}</td>
           <td>{t(({Add:"新增", Update:"更新", Delete:"删除", Reject:"拒绝"})[change.action], change.action)}</td>
-          <td><GroupCode code={change.code} groups={change.after ? [change.after, ...groups] : groups} {language} /></td>
+          <td><GroupCode code={change.code} groups={displayedGroup ? [displayedGroup] : []} {language} /></td>
           <td>{change.before?.name || "—"}</td><td>{change.after?.name || "—"}</td><td>
             {change.notes}
             {#if impact}
-              <div>{t(`受影响的成员 ${impact.total} 位`, `Members affected · ${impact.total}`)}</div>
+              <div>{t(`受影响的成员 ${impact.total} 位（${impact.inactive} 位停用）`, `Members affected · ${impact.total} (${impact.inactive} inactive)`)}</div>
+              <div>{t(`受影响的考勤配置 ${impact.affected.length} 个`, `Profiles affected · ${impact.affected.length}`)}</div>
               {#each impact.affected as item}
-                <div>{item.profile.name || item.profile.id}
+                <div>{item.name || item.id}
                   {#if item.scope} · {t("纳入分组", "Included groups")}{/if}
                   {#if item.sort} · {t("分组排序", "Group sort order")}{/if}
                   {#each item.losses as loss}
-                    <div><GroupCode code={loss.token} {groups} {language} pattern chip /> {t("将不再匹配", "will no longer match")}</div>
+                    <div>{loss.field === "includedSubgroups" ? t("纳入分组", "Included groups") : t("分组排序", "Group sort order")} ·
+                      <GroupCode code={loss.token} groups={preview.result.value} {language} pattern chip /> {t("将不再匹配", "will no longer match")}</div>
                   {/each}
                 </div>
               {/each}
@@ -312,9 +318,12 @@
 
 <style>
   section.panel { padding: 18px; min-width: 0; }
-  .toolbar, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .toolbar { margin-bottom: 12px; }
-  h2 { margin: 0 auto 0 0; }
+  .panel-title { flex-wrap: wrap; }
+  .toolbar { padding: 10px 0; }
+  .count-pill { padding: 7px 13px; border-radius: 20px; background: #f1f3f7; color: #516078; font-size: 12px; font-weight: 650; white-space: nowrap; }
+  .export-button { display: inline-flex; align-items: center; min-height: 30px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: #3d3d56; font-size: 12px; line-height: 1.35; text-decoration: none; transition: background .15s, border-color .15s; }
+  .export-button:hover { border-color: #aab9d0; background: #f8faff; }
+  .export-button:focus-visible { outline: 3px solid #2866df35; outline-offset: 1px; }
   .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
   table { width: 100%; border-collapse: collapse; }
   th, td { padding: 8px; text-align: left; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }

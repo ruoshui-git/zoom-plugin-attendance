@@ -25,5 +25,5 @@
 {/if}
 
 <style>
-  .chip { display: inline-block; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); padding: 2px 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chip { display: inline-block; border: 1px solid color-mix(in srgb,var(--accent) 42%,white); border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

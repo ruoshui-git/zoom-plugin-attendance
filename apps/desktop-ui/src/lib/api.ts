@@ -16,6 +16,9 @@ const recordCache = new Map<string, any>();
 let refreshRun: Promise<void> | null = null;
 let queuedChanged = new Set<string>();
 let refreshQueued = false;
+let configurationEpoch = 0;
+let configRequest = 0;
+let configurationRefresh: Promise<void> | null = null;
 function storesFor(target: DataTarget = "live") {
   return target === "viewed"
     ? { meeting: s.viewedMeeting, record: s.viewedRecord, state: s.viewedState, revision: s.viewedStateRevision, events: s.viewedEvents }
@@ -33,14 +36,24 @@ export type GroupMutationResult = { revisions: GroupRevisions };
 export type RenameGroupRequest = { from: string; to: string; name?: string; expectedRevisions: GroupRevisions };
 export type DeleteGroupRequest = { code: string; expectedRevisions: GroupRevisions };
 export type GroupCsvSource = { csv: string; csvBytes?: never } | { csvBytes: number[]; csv?: never };
+export type GroupCsvDeleteImpact = {
+  total: number;
+  inactive: number;
+  affected: {
+    id: string;
+    name: string;
+    scope: boolean;
+    sort: boolean;
+    losses: { field: "includedSubgroups" | "groupSortOrder"; token: string }[];
+  }[];
+};
 export type GroupCsvChange = {
   row: number;
-  action: "Add" | "Update" | "Delete" | "Reject";
   code: string;
   before: RosterGroup | null;
   after: RosterGroup | null;
   notes: string;
-};
+} & ({ action: "Delete"; impact: GroupCsvDeleteImpact } | { action: "Add" | "Update" | "Reject" });
 export type GroupCsvPreview = { expectedRevisions: GroupRevisions; value: RosterGroup[]; changes: GroupCsvChange[] };
 export type GroupCsvCommit = GroupCsvSource & { expectedRevisions: GroupRevisions };
 export type GroupConflict =
@@ -105,6 +118,7 @@ export async function startNewRecord() {
 }
 export async function loadViewedRecord(meeting: s.Meeting) {
   const token = ++viewedRequest;
+  const epoch = configurationEpoch;
   set(s.viewedMeeting, meeting);
   set(s.viewedRecord, { rows: [], summary: {}, loading: true });
   set(s.viewedState, { mode: "generic", reconciliationDecisions: [], manualSnapshots: [], raiseHandEntries: [], raiseHandCaptures: [] });
@@ -117,9 +131,10 @@ export async function loadViewedRecord(meeting: s.Meeting) {
     safe(`/api/meetings/${meeting.instanceId}/events`, []),
   ]);
   if (token !== viewedRequest || value(s.viewedMeeting)?.instanceId !== meeting.instanceId) return;
-  set(s.viewedRecord, { ...record, loading: false });
   setViewedState(state);
   set(s.viewedEvents, events);
+  if (configurationRefresh && epoch === configurationEpoch) await configurationRefresh;
+  if (token === viewedRequest && epoch === configurationEpoch) set(s.viewedRecord, { ...record, loading: false });
 }
 // Applies a GET /state response to the viewed-record stores (revision included, so a
 // later saveRecordState(..., "viewed") is not rejected as a conflict).
@@ -137,27 +152,46 @@ export function refresh(options: { changed?: string[] } = {}): Promise<void> {
       const changed = queuedChanged;
       queuedChanged = new Set();
       refreshQueued = false;
-      await refreshOnce(changed);
+      while (configurationRefresh) await configurationRefresh;
+      await refreshOnce(changed, configurationEpoch);
     } while (refreshQueued || queuedChanged.size);
   })().finally(() => { refreshRun = null; refreshQueued = false; });
   return refreshRun;
 }
-async function refreshOnce(changed: Set<string>) {
+async function refreshOnce(changed: Set<string>, epoch: number, includeConfig = false) {
   try {
-    const list = await get("/api/meetings");
-    set(s.meetings, list);
-    const ids = new Set(list.map((item: s.Meeting) => item.instanceId));
-    for (const id of recordCache.keys()) if (!ids.has(id)) recordCache.delete(id);
-    const need = list.filter((item: s.Meeting) => !recordCache.has(item.instanceId) || !item.endedAt || changed.has(item.instanceId));
+    const [meetingsResponse, config] = await Promise.all([
+      get("/api/meetings").catch(() => null),
+      includeConfig ? readConfig() : null,
+    ]);
+    if (epoch !== configurationEpoch) return;
+    if (!Array.isArray(meetingsResponse) && !includeConfig) return;
+    const list: s.Meeting[] = Array.isArray(meetingsResponse) ? meetingsResponse : value(s.meetings);
+    if (!includeConfig) set(s.meetings, list);
+
+    const live = value(s.meeting) || list.find((item) => !item.endedAt);
+    const viewed = includeConfig ? value(s.viewedMeeting) : null;
+    const ids = new Set(list.map((item) => item.instanceId));
+    const neededIds = new Set(list.filter((item) => includeConfig || !recordCache.has(item.instanceId) || !item.endedAt || changed.has(item.instanceId))
+      .map((item) => item.instanceId));
+    if (live && !ids.has(live.instanceId)) neededIds.add(live.instanceId);
+    if (viewed) neededIds.add(viewed.instanceId);
+    const need = [...neededIds];
+    const fetched = new Map<string, any>();
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(4, need.length) }, async () => {
-      while (cursor < need.length) {
-        const item = need[cursor++];
-        try { recordCache.set(item.instanceId, await get(`/api/meetings/${item.instanceId}/record`)); }
-        catch { recordCache.set(item.instanceId, { rows: [], summary: {} }); }
+      while (cursor < need.length && epoch === configurationEpoch) {
+        const id = need[cursor++];
+        try { fetched.set(id, await get(`/api/meetings/${id}/record`)); }
+        catch { fetched.set(id, { rows: [], summary: {} }); }
       }
     }));
-    const stats: [string, number, string][] = list.map((item: s.Meeting) => [item.instanceId, Number(recordCache.get(item.instanceId)?.summary?.seen ?? recordCache.get(item.instanceId)?.summary?.fullPresent) || 0, item.mode || "generic"]);
+    if (epoch !== configurationEpoch) return;
+    for (const id of recordCache.keys()) if (!ids.has(id)) recordCache.delete(id);
+    for (const [id, record] of fetched) if (ids.has(id)) recordCache.set(id, record);
+    const stats: [string, number, string][] = list.map((item) => [item.instanceId, Number(recordCache.get(item.instanceId)?.summary?.seen ?? recordCache.get(item.instanceId)?.summary?.fullPresent) || 0, item.mode || "generic"]);
+    if (config) applyConfig(config);
+    if (includeConfig) set(s.meetings, list);
     set(
       s.recordCounts,
       Object.fromEntries(stats.map(([id, count]) => [id, count])),
@@ -166,44 +200,35 @@ async function refreshOnce(changed: Set<string>) {
       s.recordModes,
       Object.fromEntries(stats.map(([id, , recordMode]) => [id, recordMode])),
     );
-    let active = value(s.meeting);
-    let picked = false;
-    if (active?.instanceId)
-      set(s.record, recordCache.get(active.instanceId) || await get(`/api/meetings/${active.instanceId}/record`));
-    else {
-      active = list.find((item: s.Meeting) => !item.endedAt) || null;
-      set(s.meeting, active);
-      picked = true;
-      if (active)
-        set(s.record, recordCache.get(active.instanceId) || await get(`/api/meetings/${active.instanceId}/record`));
+    const active = value(s.meeting);
+    const activeId = active?.instanceId ?? live?.instanceId;
+    const liveRecord = fetched.get(activeId) || recordCache.get(activeId);
+    if (!active && live) set(s.meeting, live);
+    if (liveRecord) set(s.record, liveRecord);
+    if (viewed && value(s.viewedMeeting)?.instanceId === viewed.instanceId && fetched.has(viewed.instanceId)) {
+      set(s.viewedRecord, { ...fetched.get(viewed.instanceId), loading: false });
     }
-    if (picked && active) await loadState("live");
+    if (!active && live) await loadState("live");
   } catch {}
 }
 function invalidateRecord(id?: string) { if (id) recordCache.delete(id); }
 
-export async function reloadGroupConfiguration() {
-  await loadConfig();
-  const viewed = value(s.viewedMeeting);
-  const viewedToken = viewedRequest;
-  const changed = [...value(s.meetings).map((item) => item.instanceId), ...recordCache.keys()];
-  if (viewed) changed.push(viewed.instanceId);
-  const live = value(s.meeting);
-  if (live) changed.push(live.instanceId);
-  if (!changed.length) return;
-  await refresh({ changed });
-  if (!viewed || viewedRequest !== viewedToken || value(s.viewedMeeting)?.instanceId !== viewed.instanceId) return;
-  if (value(s.viewedRecord).loading) await loadViewedRecord(viewed);
-  else {
-    const latest = recordCache.get(viewed.instanceId);
-    if (latest) set(s.viewedRecord, { ...latest, loading: false });
-  }
+export function reloadGroupConfiguration(): Promise<void> {
+  // A committed config change invalidates attendance already being requested by other views.
+  const epoch = ++configurationEpoch;
+  const pending = refreshOnce(new Set(), epoch, true).then(() => {
+    if (epoch !== configurationEpoch) return configurationRefresh;
+  }).then(() => {}).finally(() => {
+    if (configurationRefresh === pending) configurationRefresh = null;
+  });
+  configurationRefresh = pending;
+  return pending;
 }
 
-export async function loadConfig() {
+async function readConfig() {
   const configs: any = {};
   const revisions: any = {};
-  for (const key of ["roster", "aliases", "profiles", "settings", "groups"]) {
+  await Promise.all(["roster", "aliases", "profiles", "settings", "groups"].map(async (key) => {
     try {
       const data = key === "groups" ? await getRosterGroups() : await get(`/api/config/${key}`);
       configs[key] = data.value;
@@ -211,7 +236,18 @@ export async function loadConfig() {
     } catch {
       configs[key] = [];
     }
-  }
+  }));
+  return { configs, revisions };
+}
+export async function loadConfig() {
+  if (configurationRefresh) return configurationRefresh;
+  const epoch = configurationEpoch;
+  const request = ++configRequest;
+  const config = await readConfig();
+  if (configurationRefresh) return configurationRefresh;
+  if (epoch === configurationEpoch && request === configRequest) applyConfig(config);
+}
+function applyConfig({ configs, revisions }: Awaited<ReturnType<typeof readConfig>>) {
   set(s.configs, configs);
   set(s.configRevision, revisions);
   set(
@@ -244,9 +280,12 @@ export async function saveConfig(key: string, next: any, expectedRevision?: numb
   }
   if (!response.ok) throw Error(await response.text());
   const data = await response.json();
-  set(s.configs, { ...value(s.configs), [key]: data.value });
-  set(s.configRevision, { ...value(s.configRevision), [key]: data.revision });
   if (["roster", "profiles", "groups"].includes(key)) await reloadGroupConfiguration();
+  else {
+    ++configRequest;
+    set(s.configs, { ...value(s.configs), [key]: data.value });
+    set(s.configRevision, { ...value(s.configRevision), [key]: data.revision });
+  }
 }
 let savedSettingsSnapshot: any = { ...value(s.settings) };
 export async function saveSettings() {
@@ -519,15 +558,18 @@ export async function loadRecordEvents(target: DataTarget = "live") {
 }
 export async function refreshViewedRecord(instanceId: string) {
   if (value(s.viewedMeeting)?.instanceId !== instanceId) return;
+  const token = viewedRequest;
+  const epoch = configurationEpoch;
   const [record, state, events] = await Promise.all([
     get(`/api/meetings/${instanceId}/record`).catch(() => null),
     get(`/api/meetings/${instanceId}/state`).catch(() => null),
     get(`/api/meetings/${instanceId}/events`).catch(() => null),
   ]);
-  if (value(s.viewedMeeting)?.instanceId !== instanceId) return;
-  if (record) set(s.viewedRecord, { ...record, loading: false });
+  if (token !== viewedRequest || value(s.viewedMeeting)?.instanceId !== instanceId) return;
   if (state) setViewedState(state);
   if (events) set(s.viewedEvents, events);
+  if (configurationRefresh && epoch === configurationEpoch) await configurationRefresh;
+  if (record && token === viewedRequest && epoch === configurationEpoch) set(s.viewedRecord, { ...record, loading: false });
 }
 export function currentUsers() {
   const users = new Map<string, any>();
@@ -638,7 +680,6 @@ export async function applyOverrides(patch: any = value(s.stagedState)): Promise
   set(s.stateRevision, data.revision);
   set(s.stateValue, data.value);
   set(s.stagedState, {});
-  set(s.record, await get(`/api/meetings/${active.instanceId}/record`));
   invalidateRecord(active.instanceId); await refresh({ changed: [active.instanceId] });
   return true;
 }
@@ -690,7 +731,6 @@ export async function saveDecision(decision: any, revertId?: string) {
     });
     const aliases = await get("/api/config/aliases");
     set(s.configs, { ...value(s.configs), aliases: aliases.value });
-    set(s.record, await get(`/api/meetings/${active.instanceId}/record`));
     invalidateRecord(active.instanceId); await refresh({ changed: [active.instanceId] });
     toast.success(
       revertId

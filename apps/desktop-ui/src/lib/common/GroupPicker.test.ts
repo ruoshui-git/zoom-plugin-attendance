@@ -49,4 +49,88 @@ describe("GroupPicker", () => {
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("TEAM");
     await waitFor(() => expect(screen.getByRole("button", { name: "Group, TEAM" })).toBeTruthy());
   });
+
+  it.each([1, 1.45])("uses available space below and flips only when that space is short at zoom %s", async (zoom) => {
+    document.documentElement.style.zoom = String(zoom);
+    const { container } = render(GroupPicker, { label: "Group" });
+    const trigger = screen.getByRole("button", { name: "Group, Ungrouped" });
+    const rect = vi.spyOn(trigger, "getBoundingClientRect");
+    rect.mockReturnValue(new DOMRect(20 * zoom, window.innerHeight - 180 * zoom, 130 * zoom, 30 * zoom));
+    await fireEvent.click(trigger);
+    let popup = container.querySelector<HTMLElement>(".popup")!;
+    expect(popup.style.top).not.toBe("");
+    expect(popup.style.bottom).toBe("");
+    expect(parseFloat(popup.style.maxHeight)).toBeCloseTo(142);
+    await fireEvent.keyDown(screen.getByRole("textbox", { name: "Group" }), { key: "Escape" });
+
+    rect.mockReturnValue(new DOMRect(20 * zoom, window.innerHeight - 70 * zoom, 130 * zoom, 30 * zoom));
+    await fireEvent.click(trigger);
+    popup = container.querySelector<HTMLElement>(".popup")!;
+    expect(popup.style.top).toBe("");
+    expect(parseFloat(popup.style.bottom)).toBeCloseTo(74);
+  });
+
+  it("selects the submitted code when the search changes during creation", async () => {
+    let release!: () => void;
+    const onCreate = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    render(GroupPicker, { label: "Group", onCreate });
+    await fireEvent.click(screen.getByRole("button", { name: "Group, Ungrouped" }));
+    const search = screen.getByRole("textbox", { name: "Group" });
+    await fireEvent.input(search, { target: { value: "FIRST" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create group “FIRST”" }));
+    await fireEvent.input(search, { target: { value: "SECOND" } });
+    release();
+    expect(await screen.findByRole("button", { name: "Group, FIRST" })).toBeTruthy();
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith("FIRST");
+  });
+
+  it.each(["escape", "selection"])("ignores old creation completion after %s and reopening", async (reason) => {
+    let release!: () => void;
+    const onCreate = () => new Promise<void>((resolve) => { release = resolve; });
+    render(GroupPicker, { label: "Group", groups: [{ code: "OTHER", name: "" }], onCreate });
+    await fireEvent.click(screen.getByRole("button", { name: "Group, Ungrouped" }));
+    const search = screen.getByRole("textbox", { name: "Group" });
+    await fireEvent.input(search, { target: { value: "FIRST" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Create group “FIRST”" }));
+    if (reason === "escape") await fireEvent.keyDown(search, { key: "Escape" });
+    else {
+      await fireEvent.input(search, { target: { value: "OTHER" } });
+      await fireEvent.click(screen.getByRole("button", { name: "OTHER" }));
+    }
+    const trigger = screen.getByRole("button", { name: reason === "escape" ? "Group, Ungrouped" : "Group, OTHER" });
+    await fireEvent.click(trigger);
+    release();
+    await fireEvent.input(screen.getByRole("textbox", { name: "Group" }), { target: { value: "THIRD" } });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Create group “THIRD”" }).disabled).toBe(false);
+  });
+
+  it("moves up and down between options and search, scrolls the option into view, and returns focus on Escape", async () => {
+    render(GroupPicker, { label: "Group", groups: [{ code: "ONE", name: "" }, { code: "TWO", name: "" }] });
+    const trigger = screen.getByRole("button", { name: "Group, Ungrouped" });
+    await fireEvent.click(trigger);
+    const search = screen.getByRole("textbox", { name: "Group" });
+    const one = screen.getByRole("button", { name: "ONE" });
+    const two = screen.getByRole("button", { name: "TWO" });
+    const scroll = vi.spyOn(two, "scrollIntoView");
+    const parent = vi.fn();
+    window.addEventListener("keydown", parent);
+    try {
+      await fireEvent.keyDown(search, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(two);
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+      await fireEvent.keyDown(two, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(one);
+      await fireEvent.keyDown(one, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(two);
+      await fireEvent.keyDown(two, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(search);
+      await fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Ungrouped" }));
+      parent.mockClear();
+      await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(document.activeElement).toBe(trigger);
+      expect(parent).not.toHaveBeenCalled();
+    } finally { window.removeEventListener("keydown", parent); }
+  });
 });
