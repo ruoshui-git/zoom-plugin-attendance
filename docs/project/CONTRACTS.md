@@ -1,6 +1,6 @@
 # Contracts (frozen)
 
-**v2.2, 2026-12-12, milestone RG:** v2.0 added §9–§13 (roster groups, D-018..D-023); v2.1 added §14 (amendments after review RGC, D-024, D-025); v2.2 adds §15 (after review RG2R). Later sections take precedence. §1–§8 are unchanged.
+**v2.2, 2026-12-12, milestone RG:** v2.0 added §9–§13 (roster groups, D-018..D-023); v2.1 added §14 (amendments after review RGC, D-024, D-025); v2.2 adds §15 (after reviews RG2R and RG1R; items 4–5 added after RG1R, D-026). Later sections take precedence. §1–§8 are unchanged.
 
 **v1.4, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
 `REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013; v1.3 adds `state` prefix
@@ -490,3 +490,5 @@ These rules **take precedence** over §9–§13 wherever the two differ.
    - A roster or profile save (single and bulk) may only overwrite `group` / `includedSubgroups` / `groupSortOrder` values the operator actually changed. Alternatively it is rejected when the config changed since the draft opened.
    - Either way, a draft opened before a rename or delete can't restore the old code.
    - Desktop: the existing revision check on `PUT /api/config/roster|profiles` already rejects stale writes. The UI must reload and keep the operator's edits, not resend stale data blindly.
+4. **Collision fallback (RG1R-04, D-026):** if a group with the exact code `未分组` (ZH export) or `Ungrouped` (EN export) exists, which is only possible for a legacy code, the export writes `__UNGROUPED__` for ungrouped people instead. `__UNGROUPED__` is never a group code (§14.2), so the round trip stays unambiguous.
+5. **Fullwidth comma in exports (RG1R-05, RG2R-03):** roster CSV export quotes any cell that contains `，`, in addition to `,`, `"` and line breaks.

@@ -148,3 +148,8 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Decision:** refuse a delete that would empty a profile's non-empty `includedSubgroups`, because an empty list means "all groups". The user edits the profile first (contract §14.4).
 - **Rejected:** a warning plus confirm (RGC-04's proposal), because one click would silently change who counts as expected.
 - **Approved by:** root (refines D-022).
+
+## D-026: Ungrouped export token falls back to `__UNGROUPED__` on a legacy collision (2026-12-12)
+- **Decision:** roster CSV export writes the localized `未分组` / `Ungrouped` for ungrouped people. If an exact legacy group with that code exists, it writes `__UNGROUPED__` instead (contract §15.4).
+- **Why:** with that legacy code, the localized token would be ambiguous (RG1R-04). `__UNGROUPED__` can never be a group's identity.
+- **Approved by:** root.
