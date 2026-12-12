@@ -15,6 +15,8 @@ const RENAME: &str = "/api/groups/rename";
 const DELETE: &str = "/api/groups/delete";
 const CSV_PREVIEW: &str = "/api/config/groups/import/preview";
 const CSV_COMMIT: &str = "/api/config/groups/import/commit";
+const ROSTER_CSV_PREVIEW: &str = "/api/config/roster/import/preview";
+const ROSTER_CSV_COMMIT: &str = "/api/config/roster/import/commit";
 const PRESET: &str = "/api/import/attendflow-backup";
 const PRESET_PREVIEW: &str = "/api/import/attendflow-backup/preview";
 
@@ -838,7 +840,7 @@ async fn roster_csv_blank_preserves_groups_and_explicit_tokens_clear_them() {
     );
     migrate_groups(&app.store).unwrap();
     let api = api(&app);
-    let csv = "id，姓名，分组\n1,,\n2,,__UNGROUPED__\n3,,未分组\n4,,uNgRoUpEd\n5,,\"旧，组\"\n6,Six,New\n7,Seven,invalid;code\n8,,  Ungrouped  ";
+    let csv = "id，姓名，分组\n1，，\n2，，__UNGROUPED__\n3，，未分组\n4，，uNgRoUpEd\n5，，\"旧，组\"\n6，Six，New\n7，Seven，invalid;code\n8，，  Ungrouped  ";
     let (status, preview) = call_json(
         &api,
         "POST",
@@ -862,6 +864,111 @@ async fn roster_csv_blank_preserves_groups_and_explicit_tokens_clear_them() {
         StatusCode::OK
     );
     assert_eq!(docs(&app.store)[0].1[4]["code"], "New");
+}
+
+#[tokio::test]
+async fn rg1c_roster_csv_keeps_fullwidth_comma_in_an_ascii_delimited_cell() {
+    let (app, _) = deletion_test_app("rg-roster-ascii");
+    let api = api(&app);
+    for legacy in [false, true] {
+        let groups = if legacy {
+            json!([{"code":"A","name":""},{"code":"A，B","name":""}])
+        } else {
+            json!([{"code":"A","name":""}])
+        };
+        put(&app.store, "groups", &groups);
+        put(
+            &app.store,
+            "roster",
+            &json!([{"personId":1,"canonicalName":"One","group":""}]),
+        );
+        let (status, plan) = call_json(
+            &api,
+            "POST",
+            ROSTER_CSV_PREVIEW,
+            json!({"csv":"id,group\n1,A，B"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let expected = if legacy { "A，B" } else { "" };
+        assert_eq!(
+            plan["changes"][0]["action"],
+            if legacy { "Update" } else { "Reject" }
+        );
+        assert_eq!(plan["value"][0]["group"], expected);
+        assert_eq!(
+            call_json(&api, "POST", ROSTER_CSV_COMMIT, plan).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(docs(&app.store)[0].1, groups);
+        assert_eq!(docs(&app.store)[1].1[0]["group"], expected);
+    }
+}
+
+#[tokio::test]
+async fn rg1c_roster_csv_rejects_extra_cells_and_keeps_short_rows() {
+    let (app, _) = deletion_test_app("rg-roster-overflow");
+    let api = api(&app);
+    let roster = json!([
+        {"personId":1,"canonicalName":"One","group":"Keep"},
+        {"personId":2,"canonicalName":"Two","group":"Keep"},
+        {"personId":3,"canonicalName":"Three","group":"Keep"}
+    ]);
+    put(&app.store, "roster", &roster);
+    migrate_groups(&app.store).unwrap();
+    // The header contains both commas. ASCII wins, and the optional final
+    // column can be omitted. A trailing empty cell still counts as extra.
+    let csv =
+        "id,group,delete,ignored，header\r\n1,New,,ignored,extra\r\n2,,yes,ignored,\r\n3,Changed";
+    let (status, plan) = call_json(&api, "POST", ROSTER_CSV_PREVIEW, json!({"csv":csv})).await;
+    assert_eq!(status, StatusCode::OK);
+    for (index, row) in [2, 3].into_iter().enumerate() {
+        let change = &plan["changes"][index];
+        assert_eq!(change["row"], row);
+        assert_eq!(change["action"], "Reject");
+        assert!(change["notes"].as_str().unwrap().contains("extra"));
+        assert_eq!(plan["value"][index], roster[index]);
+    }
+    assert_eq!(plan["changes"][2]["action"], "Update");
+    assert_eq!(plan["value"][2]["group"], "Changed");
+    let expected = plan["value"].clone();
+    assert_eq!(
+        call_json(&api, "POST", ROSTER_CSV_COMMIT, plan).await.0,
+        StatusCode::OK
+    );
+    let [(_, groups), (_, saved), _] = docs(&app.store);
+    assert_eq!(saved, expected);
+    assert_eq!(
+        groups,
+        json!([{"code":"Keep","name":""},{"code":"Changed","name":""}])
+    );
+}
+
+#[tokio::test]
+async fn rg1c_roster_csv_uses_the_unquoted_fullwidth_header_delimiter() {
+    let (app, _) = deletion_test_app("rg-roster-fullwidth");
+    let api = api(&app);
+    let csv = "\u{feff}id，\"ignored,\"\"header\"\"\nline\"，姓名，分组\r\n1，，\"Name， with, comma\"\"s\"\"\nline\"，New\r\n2，，Last, First，New";
+    let (status, plan) = call_json(
+        &api,
+        "POST",
+        ROSTER_CSV_PREVIEW,
+        json!({"csvBytes":csv.as_bytes()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(plan["changes"][0]["action"], "Add");
+    assert_eq!(
+        plan["value"][0]["canonicalName"],
+        "Name， with, comma\"s\"\nline"
+    );
+    assert_eq!(plan["value"][0]["group"], "New");
+    assert_eq!(plan["value"][1]["canonicalName"], "Last, First");
+    assert_eq!(
+        call_json(&api, "POST", ROSTER_CSV_COMMIT, plan).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(docs(&app.store)[1].1[0]["group"], "New");
 }
 
 #[tokio::test]

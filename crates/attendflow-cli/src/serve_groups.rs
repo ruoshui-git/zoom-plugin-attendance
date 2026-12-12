@@ -1,5 +1,6 @@
 use super::{
-    api_error, api_origin, config_csv, csv_cells, emit_config_changed, now, App, JsonStatus,
+    api_error, api_origin, config_csv, csv_cells, emit_config_changed, now, App, CsvDialect,
+    JsonStatus,
 };
 use crate::groups::{
     ensure_groups, exact_pattern_code, group_identity, normalize_references, read_groups,
@@ -507,7 +508,7 @@ struct CsvChange {
 
 fn csv_plan(config: &mut GroupConfig, body: &Value) -> Result<Vec<CsvChange>, GroupError> {
     let csv = config_csv(body).map_err(GroupError::invalid)?;
-    let rows = csv_cells(&csv, false).map_err(GroupError::invalid)?;
+    let rows = csv_cells(&csv, CsvDialect::Groups).map_err(GroupError::invalid)?;
     let mut rows = rows.iter().enumerate();
     let Some((_, headers)) = rows.next() else {
         return Err(GroupError::invalid("Missing group CSV headers."));

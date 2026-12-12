@@ -653,8 +653,7 @@ async fn client(socket: WebSocket, a: App) {
     if tx.send(Message::Text(hello.to_string())).await.is_err() {
         return;
     }
-    let mut events = a.tx.subscribe();
-    let mut subscribed = false;
+    let mut events: Option<broadcast::Receiver<Value>> = None;
     let mut cursor: Option<(String, u64)> = None;
     loop {
         tokio::select! {
@@ -662,16 +661,31 @@ async fn client(socket: WebSocket, a: App) {
                 let Some(Ok(Message::Text(text)))=msg else{break};
                 let Ok(v)=serde_json::from_str::<Value>(&text)else{continue};
                 match v["type"].as_str(){
-                    Some("subscribe")=>{
-                        let snapshot={let t=a.tracker.lock().unwrap();(t.state(),replay(&t,v["instanceId"].as_str(),v["sinceSeq"].as_u64()))};
-                        let meeting_id=snapshot.0["meeting"]["instanceId"].as_str().map(str::to_owned);
-                        let seq_head=snapshot.0["seqHead"].as_u64().unwrap_or(0);
-                        cursor=meeting_id.map(|id|(id,seq_head));
-                        subscribed=true;
-                        let _=tx.send(Message::Text(snapshot.0.to_string())).await;
-                        let zoom=a.link.status.lock().unwrap().wire();
-                        let _=tx.send(Message::Text(zoom.to_string())).await;
-                        for e in snapshot.1{if tx.send(Message::Text(e.to_string())).await.is_err(){return}}
+                    Some("subscribe") => {
+                        events.get_or_insert_with(|| a.tx.subscribe());
+                        let (snapshot, replayed) = {
+                            let t = a.tracker.lock().unwrap();
+                            (t.state(), replay(&t, v["instanceId"].as_str(), v["sinceSeq"].as_u64()))
+                        };
+                        let meeting_id = snapshot["meeting"]["instanceId"].as_str().map(str::to_owned);
+                        let seq_head = snapshot["seqHead"].as_u64().unwrap_or(0);
+                        cursor = meeting_id.map(|id| (id, seq_head));
+                        if tx.send(Message::Text(snapshot.to_string())).await.is_err() {
+                            return;
+                        }
+                        let zoom = a.link.status.lock().unwrap().wire();
+                        if tx.send(Message::Text(zoom.to_string())).await.is_err() {
+                            return;
+                        }
+                        for event in replayed {
+                            if tx.send(Message::Text(event.to_string())).await.is_err() {
+                                return;
+                            }
+                        }
+                        // Config read before this subscription may have missed a commit.
+                        if tx.send(Message::Text(config_changed().to_string())).await.is_err() {
+                            return;
+                        }
                     },
                     Some("request")=>{
                         let id=v["id"].clone();let method=v["method"].as_str().unwrap_or("").to_owned();let params=v["params"].clone();let app=a.clone();
@@ -681,8 +695,12 @@ async fn client(socket: WebSocket, a: App) {
                     },_=>{}
                 }
             },
-            ev=events.recv()=>if let Ok(v)=ev{
-                if !subscribed {continue}
+            ev = async {
+                match &mut events {
+                    Some(events) => events.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => if let Ok(v)=ev{
                 if v["type"]=="event" {
                     if let (Some(id),Some(seq))=(v["instanceId"].as_str(),v["seq"].as_u64()) {
                         if cursor.as_ref().is_some_and(|(old,last)|old==id&&seq<=*last){continue}
@@ -2011,7 +2029,7 @@ mod tests {
             "id,😀"
         );
         assert_eq!(
-            csv_cells("id,name\n1,\"A, B\"", false).unwrap(),
+            csv_cells("id,name\n1,\"A, B\"", CsvDialect::Groups).unwrap(),
             vec![vec!["id", "name"], vec!["1", "A, B"]]
         );
     }
@@ -2462,6 +2480,152 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn rg1c_websocket_subscribe_reconciles_config_commits_missed_by_the_client() {
+        use tokio_tungstenite::{
+            connect_async,
+            tungstenite::{client::IntoClientRequest, Error, Message as ClientMessage},
+            WebSocketStream,
+        };
+        use tower::ServiceExt;
+
+        type ClientSocket =
+            WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+        async fn next_json(socket: &mut ClientSocket) -> Value {
+            let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+                .await
+                .expect("bridge frame")
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap();
+            serde_json::from_str(&message).unwrap()
+        }
+        async fn subscribe(socket: &mut ClientSocket, since: u64) {
+            let request = json!({"type":"subscribe","instanceId":"a","sinceSeq":since});
+            socket
+                .send(ClientMessage::Text(request.to_string()))
+                .await
+                .unwrap();
+            assert_eq!(next_json(socket).await["type"], "state");
+            assert_eq!(next_json(socket).await["type"], "zoom_status");
+        }
+
+        let (mut app, _) = deletion_test_app("rg1c-config-subscribe");
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        app.port = listener.local_addr().unwrap().port();
+        let replayed = {
+            let mut tracker = app.tracker.lock().unwrap();
+            tracker.meeting = Some(Meeting {
+                instance_id: "a".into(),
+                meeting_number: "1".into(),
+                topic: "Test".into(),
+                meeting_type: 1,
+                status: 3,
+                status_name: "INMEETING".into(),
+                started_at: 1,
+                myself: None,
+                is_host: false,
+            });
+            tracker.emit("users", json!({})).unwrap()
+        };
+        let api = config_routes()
+            .route("/bridge", get(ws))
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                host_guard,
+            ))
+            .with_state(app.clone());
+        let server = api.clone();
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let groups = "/api/config/groups";
+        let (status, initial) = call_json(&api, "GET", groups, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(app.tx.receiver_count(), 0);
+        let put = |revision: &Value, name: &str| json!({"revision":revision,"value":[{"code":"A","name":name}]});
+        let (status, first) = call_json(
+            &api,
+            "PUT",
+            groups,
+            put(&initial["revision"], "Before subscribe"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let request = |origin: &str| {
+            let mut request = format!("ws://127.0.0.1:{}/bridge", app.port)
+                .into_client_request()
+                .unwrap();
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().unwrap());
+            request
+        };
+        assert!(matches!(
+            connect_async(request("https://example.test")).await,
+            Err(Error::Http(response)) if response.status() == StatusCode::FORBIDDEN
+        ));
+        let origin = format!("http://localhost:{}", app.port);
+        let (mut socket, _) = connect_async(request(&origin)).await.unwrap();
+        assert_eq!(next_json(&mut socket).await["type"], "hello");
+        subscribe(&mut socket, 0).await;
+        assert_eq!(next_json(&mut socket).await, replayed);
+        let changed = json!({"type":"config_changed"});
+        assert_eq!(next_json(&mut socket).await, changed);
+        assert_eq!(
+            call_json(&api, "GET", groups, Value::Null).await,
+            (StatusCode::OK, first.clone())
+        );
+
+        subscribe(&mut socket, 1).await;
+        assert_eq!(next_json(&mut socket).await, changed);
+        let denied = axum::http::Request::builder()
+            .method("PUT")
+            .uri(groups)
+            .header("origin", "https://example.test")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                put(&first["revision"], "Denied").to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            api.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), socket.next())
+                .await
+                .is_err()
+        );
+
+        let (status, second) =
+            call_json(&api, "PUT", groups, put(&first["revision"], "Subscribed")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(next_json(&mut socket).await, changed);
+        drop(socket);
+        let (status, third) = call_json(
+            &api,
+            "PUT",
+            groups,
+            put(&second["revision"], "Disconnected"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (mut socket, _) = connect_async(request(&origin)).await.unwrap();
+        assert_eq!(next_json(&mut socket).await["type"], "hello");
+        subscribe(&mut socket, 1).await;
+        assert_eq!(next_json(&mut socket).await, changed);
+        assert_eq!(
+            call_json(&api, "GET", groups, Value::Null).await,
+            (StatusCode::OK, third)
+        );
+
+        drop(socket);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+    #[tokio::test]
     async fn websocket_streams_fake_source_event() {
         let (tx, _) = broadcast::channel(16);
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -2531,6 +2695,10 @@ mod tests {
             .into_text()
             .unwrap()
             .contains("\"type\":\"zoom_status\""));
+        assert_eq!(
+            ws.next().await.unwrap().unwrap().into_text().unwrap(),
+            r#"{"type":"config_changed"}"#
+        );
         let (fake_tx, fake_rx) = mpsc::channel();
         fake_tx
             .send(Event::IpcStatus {
@@ -2555,8 +2723,11 @@ mod tests {
         task.abort();
     }
 }
+fn config_changed() -> Value {
+    json!({"type":"config_changed"})
+}
 fn emit_config_changed(a: &App) {
-    let _ = a.tx.send(json!({"type":"config_changed"}));
+    let _ = a.tx.send(config_changed());
 }
 
 async fn api_get_config(
@@ -3037,7 +3208,36 @@ async fn api_example_data_commit(
 
 // Configuration CSV workflows are kept in the companion so preview and commit
 // use the same normalization and validation as all other roster mutations.
-fn csv_cells(input: &str, allow_fullwidth_separator: bool) -> Result<Vec<Vec<String>>, &'static str> {
+enum CsvDialect {
+    Groups,
+    Roster,
+    Aliases,
+}
+
+fn roster_csv_separator(input: &str) -> char {
+    let mut quoted = false;
+    let mut separator = ',';
+    for ch in input.chars() {
+        match ch {
+            // The two quotes in an escaped pair leave the quote state unchanged.
+            '"' => quoted = !quoted,
+            ',' if !quoted => return ',',
+            '，' if !quoted => separator = '，',
+            '\n' if !quoted => break,
+            _ => {}
+        }
+    }
+    separator
+}
+
+fn csv_cells(input: &str, dialect: CsvDialect) -> Result<Vec<Vec<String>>, &'static str> {
+    let separator = match dialect {
+        CsvDialect::Roster => roster_csv_separator(input),
+        _ => ',',
+    };
+    let strict_quotes = matches!(dialect, CsvDialect::Groups);
+    let is_separator =
+        |ch| ch == separator || (matches!(dialect, CsvDialect::Aliases) && ch == '，');
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut cell = String::new();
@@ -3045,7 +3245,7 @@ fn csv_cells(input: &str, allow_fullwidth_separator: bool) -> Result<Vec<Vec<Str
     let mut closed = false;
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
-        if closed && !allow_fullwidth_separator && !matches!(ch, ',' | '\n' | '\r') {
+        if closed && strict_quotes && !is_separator(ch) && !matches!(ch, '\n' | '\r') {
             return Err("unexpected character after a quoted CSV cell");
         }
         match ch {
@@ -3053,10 +3253,13 @@ fn csv_cells(input: &str, allow_fullwidth_separator: bool) -> Result<Vec<Vec<Str
                 cell.push('"');
                 chars.next();
             }
-            '"' if quoted => { quoted = false; closed = true; }
-            '"' if cell.is_empty() || allow_fullwidth_separator => quoted = true,
+            '"' if quoted => {
+                quoted = false;
+                closed = true;
+            }
+            '"' if cell.is_empty() || !strict_quotes => quoted = true,
             '"' => return Err("unexpected quote in an unquoted CSV cell"),
-            ',' | '，' if !quoted && (ch == ',' || allow_fullwidth_separator) => {
+            ch if !quoted && is_separator(ch) => {
                 row.push(std::mem::take(&mut cell));
                 closed = false;
             }
@@ -3069,7 +3272,7 @@ fn csv_cells(input: &str, allow_fullwidth_separator: bool) -> Result<Vec<Vec<Str
             _ => cell.push(ch),
         }
     }
-    if quoted && !allow_fullwidth_separator {
+    if quoted && strict_quotes {
         return Err("unterminated quoted CSV cell");
     }
     if !cell.is_empty() || !row.is_empty() || closed {
@@ -3350,10 +3553,13 @@ async fn api_config_import_preview(
     if key == "groups" {
         return group_csv_preview(&a.store, &body);
     }
-    if !["roster", "aliases"].contains(&key.as_str()) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let parsed = match config_csv(&body).and_then(|csv| csv_cells(&csv, true)) {
+    let dialect = match key.as_str() {
+        "roster" => CsvDialect::Roster,
+        "aliases" => CsvDialect::Aliases,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let is_roster = matches!(dialect, CsvDialect::Roster);
+    let parsed = match config_csv(&body).and_then(|csv| csv_cells(&csv, dialect)) {
         Ok(parsed) => parsed,
         Err(message) => return Json(json!({"error":"validation_error","message":message}))
             .into_response_with_status(StatusCode::BAD_REQUEST),
@@ -3387,7 +3593,8 @@ async fn api_config_import_preview(
         .unwrap_or(0)
         + 1;
     for (i, cells) in parsed.iter().enumerate().skip(1) {
-        if cells.iter().all(|x| x.trim().is_empty()) {
+        let has_extra_cells = is_roster && cells.len() > headers.len();
+        if !has_extra_cells && cells.iter().all(|x| x.trim().is_empty()) {
             continue;
         }
         let raw = |names: &[&str]| -> &str {
@@ -3404,7 +3611,7 @@ async fn api_config_import_preview(
         let mut before = Value::Null;
         let mut after = Value::Null;
         let mut pid = 0i64;
-        if key == "roster" {
+        if is_roster {
             let idtxt = get(&["id"]);
             let name = get(&["canonicalname/姓名", "canonicalname", "姓名"]);
             let delete = get(&["delete/删除", "delete", "删除"]);
@@ -3421,7 +3628,17 @@ async fn api_config_import_preview(
             } else {
                 name
             };
-            if ["1", "true", "yes", "y", "是"].contains(&delete.to_lowercase().as_str()) {
+            if has_extra_cells {
+                pid = id.unwrap_or_default();
+                before = existing_pos
+                    .map(|pos| next[pos].clone())
+                    .unwrap_or_default();
+                note = format!(
+                    "unexpected extra CSV cells (expected {}, found {})",
+                    headers.len(),
+                    cells.len()
+                );
+            } else if ["1", "true", "yes", "y", "是"].contains(&delete.to_lowercase().as_str()) {
                 if let Some(id) = id {
                     if let Some(pos) = next.iter().position(|p| {
                         p["personId"].as_i64().or_else(|| p["id"].as_i64()) == Some(id)
