@@ -1,8 +1,13 @@
 # Project state
 
-Updated 2026-12-10. Root keeps this current after every milestone, merge or handoff. It's the first file a replacement root reads.
+Updated 2026-12-12. Root keeps this current after every milestone, merge or handoff. It's the first file a replacement root reads.
 
 ## Current milestone
+**RG: roster group management** (both apps; `REQUIREMENTS.md` RG-1..RG-12, `CONTRACTS.md` v2.2 §9–§15, D-018..D-026). Done 2026-12-12: Desktop `integration/rg@e26cc0e` → `main`; zoom-tracker `roster-groups@428cd9e` → `main` + `production` (first CI deploy of the Zoom App); docs site deployed with main; reviewer zip republished. Reviews: RGC (contract), RG2R, RG1R, RGF; all findings fixed (REVIEW_FINDINGS). Not verified: live Zoom SDK / native WebView with the new UI, AttendFlow inside the Zoom client.
+
+Baseline after RG (desktop): Rust 228 pass / 2 ignored; UI 293 tests / 56 files. zoom-tracker: 277 tests / 32 files.
+
+Previous milestone:
 **ZR: Zoom Marketplace review fixes** (`REQUIREMENTS.md`, `CONTRACTS.md` v1.4, D-002..D-017).
 Zoom denied the first submission on 2026-12-10 (landing URL, loopback redirect, "development" client ID).
 

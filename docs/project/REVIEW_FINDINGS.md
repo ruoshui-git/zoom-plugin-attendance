@@ -70,3 +70,46 @@ Every finding is recorded with its severity, its disposition and the change that
 | RGC-08 | Medium | CSV `，` rewrite, blank-group semantics, ambiguous match | §14.8 |
 | RGC-09 | Medium | Missed surfaces; historical filter options | §14.9 |
 | RGC-10 | Low | Example seed collisions | §14.10 |
+
+## RG2R: independent review of zoom-tracker `599e5ab..381010d` (codex_ws5 / gpt-6.2-sol, task `f40b2886`, 2026-12-12)
+| ID | Sev | Finding | Disposition |
+|---|---|---|---|
+| RG2R-01 | High | Stale roster/profile/bulk draft after a rename recreates the old code | Contract §15.3; fix in RG.2b |
+| RG2R-02 | Medium | Roster CSV clear token overrides an exact legacy code `__ungrouped__` | §15.1; RG.2b |
+| RG2R-03 | Medium | `，` regex rewrite breaks fullwidth files with `"`; export doesn't quote `，` | §15.5; RG.2b |
+| RG2R-04 | Medium | Blank export cell can't restore an ungrouped person | §15.2/§15.4; RG.2b |
+| RG2R-05 | Medium | Meeting DB bumps the Main-owned `configVersion` on ensure | RG.2b |
+| RG2R-06 | Medium | Live filter manual reorder reset by attendance updates | RG.2b |
+| RG2R-07 | Medium | Picker create race; no arrow-key navigation | RG.2b |
+| RG2R-08 | Medium | Chip reorder keys and focus | RG.2b |
+| RG2R-09 | Low | Rule tooltip missing on keyboard focus / `aria-describedby` | RG.2b |
+| RG2R-10 | Medium | Missing component and version-policy tests | RG.2b |
+
+## RG1R: independent review of Desktop `82f3545..bd96be8` (codex_ws5 / gpt-6.2-sol, task `bd8e1661`, 2026-12-12)
+| ID | Sev | Finding | Disposition |
+|---|---|---|---|
+| RG1R-01 | High | Stale draft resends the old code after 409 or refresh | §15.3; fix in RG.1b |
+| RG1R-02 | High | Clear token beats an exact legacy code in roster CSV | §15.1; RG.1b |
+| RG1R-03 | Medium | Roster export blank for ungrouped people | §15.2; RG.1b |
+| RG1R-04 | Medium | CONTRACT ISSUE: localized clear token collides with a legacy code | §15.4, D-026 |
+| RG1R-05 | Medium | Export doesn't quote `，` (pre-existing) | §15.5; RG.1b |
+| RG1R-06 | Medium | Groups CSV preview hides impact when local config is stale | RG.1b |
+| RG1R-07 | Medium | Picker create race | RG.1b |
+| RG1R-08 | Low | Picker arrow navigation | RG.1b |
+| RG1R-09 | Low | Chip reorder keys and focus | RG.1b |
+| RG1R-10 | Medium | Live filter reorder reset on row membership change | RG.1b |
+| RG1R-11 | Medium | No cross-window config refresh after a cascade | RG.1b |
+
+## RGF: re-review of both fix rounds (Desktop `bd96be8..1a5788b`, zoom-tracker `381010d..00e1758` + docs `d4787f5`; codex_ws5 / gpt-6.2-sol, task `e9ee2a6b`, 2026-12-12)
+Prior findings: RG1R-02..10 Fixed, RG1R-01 and RG1R-11 Partial; RG2R-01..05 and -07..09 Fixed, RG2R-06 and RG2R-10 Partial.
+| ID | Sev | Finding | Disposition |
+|---|---|---|---|
+| RGF-01 | High | Desktop profile rebase discards a chip removal or reorder during a concurrent rename | RG.1c |
+| RGF-02 | High | Desktop roster draft applies to a replacement person after the ID is reused | RG.1c |
+| RGF-03 | Medium | Desktop config refresh publishes a stale snapshot after awaiting records | RG.1c |
+| RGF-04 | Medium | Desktop duplicate, uncoalesced refreshes re-read all records | RG.1c |
+| RGF-05 | Medium | Desktop event missed in the startup gap or after a reconnect | RG.1c |
+| RGF-06 | Medium | Desktop roster CSV mixes ASCII and fullwidth delimiters | RG.1c |
+| RGF-07 | Medium | AttendFlow CSV parser lost tab/semicolon auto-detection (regression) | RG.2c |
+| RGF-08 | Medium | AttendFlow live order reset when group membership changes | RG.2c |
+| RGF-09 | Low | Docs: "all records recalculated" should be "current meeting" | RG.2c |
