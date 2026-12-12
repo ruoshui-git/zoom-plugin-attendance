@@ -91,3 +91,47 @@ Each entry records the decision, the reason, the rejected alternatives and who a
 - **Rejected:** a named mutex or window search in the launcher (a second mechanism beside `/api/link`); letting the second `app` focus the first itself (it would need its own route to the running process anyway).
 - **Cost:** none on a cold start: the launcher's loopback connect turns off SYN retransmission, so a refused probe returns at once (unit test asserts three refusals in under 1 s).
 - **Approved by:** root.
+
+## D-018: Roster groups get a code and a name (2026-12-12)
+- **Decision:**
+  - A group has a **Group code** (分组代码), which tables, filters, exports and profile rules use, and a **Group name** (分组名称), shown only in tooltips, pickers and the Groups tab.
+  - Both are stored in a groups list.
+  - Roster people keep storing the code in `group`, so the engine, records and exports don't change (contract §9).
+- **Why:** owner wants a list of existing groups, dropdowns instead of free text, and a readable name without longer codes.
+- **Rejected:**
+  - "Group ID" (suggests a fixed system key users can't edit).
+  - "Group + Description" (reads as long-form and optional).
+  - A separate stable group id behind the code (extra indirection for no user-visible gain).
+- **Approved by:** owner.
+
+## D-019: Changing a code cascades to the roster and to exact profile entries, not to history (2026-12-12)
+- **Decision:**
+  - Roster people and exact (non-wildcard) profile entries follow a code change.
+  - Wildcards are left alone; the confirm summary warns about any that stop matching.
+  - Past records and the live session's profile snapshot keep the old code.
+- **Rejected:** blocking renames of codes in use.
+- **Approved by:** owner.
+
+## D-020: The groups list is derived from the data by an idempotent "ensure groups" (2026-12-12)
+- **Decision:**
+  - Every code used by the roster or by an exact profile entry must exist in the groups list. Missing ones are added with an empty name, at startup and after every write that can add a code.
+  - That is also the migration for existing users and for old backups.
+- **Why:** one rule covers migration, imports, old backups and inline creation; nothing is renamed or lost.
+- **Approved by:** root (owner approved "allow migration of old data").
+
+## D-021: Code rules (2026-12-12)
+- **Decision:**
+  - Codes are 1–32 characters, trimmed and unique ignoring case. They may use any script.
+  - Codes must not contain `*`, list separators (`,` `，` `、` `;` `；`), line breaks or control characters.
+  - The Ungrouped spellings are reserved.
+  - Names are 0–80 characters.
+  - Legacy values that break the rules keep working and are flagged for renaming (contract §10).
+- **Approved by:** owner ("strict-ish").
+
+## D-022: Deleting a group ungroups its members (2026-12-12)
+- **Decision:** after a confirm that shows the member count and the affected profiles, members become Ungrouped and exact profile entries for that code are removed.
+- **Approved by:** root (part of the plan the owner approved).
+
+## D-023: Group search matches code or name (2026-12-12)
+- **Decision:** every search box or filter over groups matches either the code or the name, ignoring case.
+- **Approved by:** owner (added 2026-12-12).

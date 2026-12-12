@@ -22,3 +22,22 @@ authorizes with Development credentials. Contract: `CONTRACTS.md` v1.3.
 rebuilt zip against the deployed callback page; `connect` link works from the deployed
 landing page; independent review findings dispositioned; owner has updated the Zoom
 console (D-008) and has the reviewer replies.
+
+## Milestone RG: roster group management (2026-12-12)
+
+Both apps: AttendFlow (zoom-tracker) and AttendFlow Desktop. Contract: `CONTRACTS.md` v2.0 §9–§13.
+
+| ID | Requirement | Repo |
+|---|---|---|
+| RG-1 | Groups list `{code, name}` stored per app (§9). Backups carry `rosterGroups`. Desktop imports it from AttendFlow backups. | both |
+| RG-2 | Validation per §10, legacy-tolerant. | both |
+| RG-3 | "Ensure groups" invariant and migration per §11. Existing data loses nothing. | both |
+| RG-4 | Groups tab: list, member and profile counts, add, edit, code change with cascade, delete with cascade, CSV import/export, search (§12, §13). | both |
+| RG-5 | Searchable group picker in roster add/edit and bulk edit, with inline create (§13). | both |
+| RG-6 | Profile editor chip inputs for included subgroups and sort order, with reordering (§13). | both |
+| RG-7 | Group-name tooltips wherever a code is shown (§13). | both |
+| RG-8 | Group search and filters match code or name (D-023). | both |
+| RG-9 | Example data per §13.1, both languages. | both |
+| RG-10 | Tests for every rule, cascade and migration path, covering both allowed and denied cases. | both |
+| RG-11 | User docs (www, both apps, en + zh) describe the Groups tab. | zoom-tracker |
+| RG-12 | Ship: desktop main pushed and reviewer zip republished; zoom-tracker main and `production` pushed; www deployed. | root |

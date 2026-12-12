@@ -1,5 +1,7 @@
 # Contracts (frozen)
 
+**v2.0, 2026-12-12, milestone RG:** adds §9–§13 (roster groups, D-018..D-023). §1–§8 are unchanged.
+
 **v1.4, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
 `REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013; v1.3 adds `state` prefix
 matching and sign-out wording in §8, D-014/D-015; v1.4 adds the `/focus` link for a plain
@@ -209,3 +211,159 @@ a window itself:
   Never log or put into error messages `code`, `state`, the verifier, tokens, the
   authorize URL's query, or a link's query (this includes the browser-open failure, which
   today embeds the authorize URL).
+
+---
+
+# Milestone RG: roster groups (v2.0, 2026-12-12, D-018..D-023)
+
+§9–§13 apply to **both** apps: AttendFlow (zoom-tracker, Zoom App) and AttendFlow
+Desktop. They are the same feature with the same data, rules and wording. Where an app
+detail differs, the section says so.
+
+## §9 Data model
+- A **group** is `{ "code": string, "name": string }`.
+  - `code`: what attendance tables, filters, exports and profile rules use.
+  - `name`: information only. It shows in tooltips, the Groups tab and pickers. It may be `""`.
+- Roster people are unchanged: `person.group` holds a group **code**. `""` means Ungrouped.
+  The internal sentinel `__UNGROUPED__` and the UI key `未分组` keep their current meaning.
+- Meeting profiles are unchanged: `includedSubgroups` and `groupSortOrder` hold
+  **patterns**. A pattern is either an exact code or contains `*` (the existing wildcard,
+  case-sensitive). The engine and session logic don't change. Attendance rows keep
+  `group` = code.
+- **Storage**
+  - Desktop: a new config document `groups` (a JSON array of groups), revisioned like
+    `roster` / `aliases` / `profiles`.
+  - AttendFlow: a new Dexie table `rosterGroups` with primary key `&code`, added in a new
+    schema version. It follows the same local sync path as `rosterPeople` (main client ↔
+    in-meeting instance, and anything else that copies `rosterPeople`).
+- **Backups:** both apps' full backups get a top-level `rosterGroups` array of groups.
+  - A backup without it still imports; the groups are derived (§11).
+  - Desktop's AttendFlow-backup import reads `rosterGroups` too.
+- Array order is not meaningful. UIs sort groups by code (`localeCompare`, `zh-CN`, numeric).
+
+## §10 Validation (D-021)
+- `code`:
+  - Trimmed.
+  - 1–32 characters (Unicode scalar values).
+  - Must not contain `*`, `,`, `，`, `、`, `;`, `；`, a line break or another control character.
+  - Must not equal `__UNGROUPED__`, `未分组` or `Ungrouped` (any case).
+  - Unique **ignoring case** (Unicode lowercase). Any script is allowed (中文 OK).
+- `name`: trimmed, 0–80 characters, no line breaks or control characters.
+- **Legacy values:** a value that is already in the data before RG is kept as-is, even
+  when it breaks the code rules or collides with another code by case.
+  - The Groups tab marks such a code "Invalid code — rename it" / "代码无效，请重命名".
+  - It keeps working everywhere.
+  - Any **new or edited** code must pass the rules.
+- **Desktop server:** validates every write to `groups`. A `roster` write whose new group
+  value isn't valid is rejected with the existing validation-error shape, unless that
+  exact value already exists in `groups`.
+
+## §11 Invariant and migration (D-020)
+**Invariant:** every non-empty, trimmed `person.group`, and every profile pattern without
+`*`, exists in the groups list (exact, case-sensitive). A missing one is added with
+`name: ""`.
+
+- **"Ensure groups"** is one idempotent function per app.
+  - It adds missing groups and never removes or renames anything.
+  - It runs on app start (desktop server startup; AttendFlow DB open) and after every
+    write that can add a code: roster save, bulk edit, roster CSV import, profile save,
+    profile import, backup restore and example data. On the desktop server it runs in the
+    same request as that write.
+- This *is* the migration for existing users: on first start the groups list is filled
+  from the roster and profiles. Existing records and their rows are never changed.
+
+## §12 Operations
+All multi-document changes are atomic: one desktop request using revision checks (409 on a
+stale revision, as today), or one Dexie transaction.
+
+- **Add / edit name:** validated per §10.
+- **Change code** `from → to` (D-019), with an optional new name in the same operation:
+  - `to` must be valid and unique. A case-only change of the same group is allowed.
+  - Roster people whose `group === from` → `to`.
+  - Profile patterns equal to `from` (exact) → `to`, in both `includedSubgroups` and `groupSortOrder`.
+  - Wildcard patterns are not changed. Before confirming, the UI lists every wildcard
+    pattern that matches `from` but not `to` ("will no longer match").
+  - Past records, the live session's captured profile snapshot and aliases are not changed.
+- **Delete group** `code` (D-022):
+  - Its roster people become Ungrouped (`""`).
+  - Profile patterns equal to `code` (exact) are removed.
+  - Wildcards stay.
+  - Before confirming, the UI shows the member count and the affected profiles.
+- **Groups CSV**
+  - Headers: `code`/`分组代码`, `name`/`分组名称`, `delete`/`删除`.
+  - Export writes `code,name` (localized headers follow each app's existing export language rule).
+  - Import uses the app's existing preview → commit flow. A row matches an existing group
+    by code, ignoring case. A matched row updates the name (a blank name keeps the
+    current one). A new code adds a group. `delete` = yes/true/1/是 deletes with the cascade above.
+  - Import never renames codes.
+- **Desktop routes:**
+  - `GET/PUT /api/config/groups` (whole list with revision, like the other config keys).
+  - `POST /api/groups/rename` with body `{from, to, name?}` → 200 with the new revisions of `groups`, `roster`, `profiles`.
+  - `POST /api/groups/delete` with body `{code}` → same response shape.
+  - `/api/config/groups/import/preview`, `/import/commit` and `/export`, following the
+    existing `/api/config/:key/...` routes.
+  - Errors use the existing JSON error shape. Rename and delete return 404 for an
+    unknown code, 400 for an invalid `to` and 409 for a code conflict.
+- **Example data:** the bundle gets a `rosterGroups` list (§13). Loading it adds or
+  updates those groups by code.
+
+## §13 UI and wording (D-018, D-023)
+- **Wording**
+
+  | Item | EN | ZH |
+  |---|---|---|
+  | Fields | **Group code** | **分组代码** |
+  | | **Group name** | **分组名称** |
+  | Configuration tab | Groups | 分组 |
+  | Attendance and filter column headers (show the code) | Group | 分组 |
+  | Ungrouped | Ungrouped | 未分组 |
+- **Groups tab** in Configuration, placed after Roster and Aliases. Its table shows:
+  Group code | Group name | Members (roster people with this code; inactive ones counted
+  separately, e.g. "5 (1 inactive)") | Profiles (how many profiles reference it exactly).
+  It has add, edit (code and name in one form; a code change shows the §12 confirm
+  summary), delete (confirm summary), CSV import/export and a search box.
+- **Group picker** (roster add/edit and bulk edit):
+  - A searchable dropdown listing `code — name`, plus "Ungrouped".
+  - Bulk edit also offers "Keep current".
+  - Typing a valid code that doesn't exist offers "Create group “X”", which adds it with
+    an empty name. An invalid typed code shows the §10 reason.
+- **Profile editor:** `includedSubgroups` and `groupSortOrder` become chip inputs.
+  - Pick existing codes from the same searchable list, or type a pattern with `*`.
+  - A typed exact code that doesn't exist is allowed and created through ensure-groups.
+  - Group sort order chips can be reordered by drag and by keyboard-accessible move up/down buttons.
+  - The profiles table shows its patterns as chips.
+- **Tooltips:** wherever a group code is shown, hovering (and keyboard focus where the
+  element is focusable) shows the group name:
+  - attendance tables (live and record detail);
+  - filter options and chips;
+  - roster table;
+  - profile chips;
+  - exports preview, if shown.
+  - No tooltip for Ungrouped or for an empty name.
+  - A wildcard chip's tooltip lists the codes it matches.
+- **Search (D-023):** every search box or filter that matches groups matches the code
+  **or** the name, case-insensitively:
+  - Groups tab;
+  - roster table group filter;
+  - attendance-table group filters and chip filters;
+  - pickers.
+- **CSV exports of attendance are unchanged:** the `group` column = code, with no name column.
+- Desktop only: popups positioned from viewport coordinates convert through
+  `src/lib/css-zoom.ts` and must work at UI zoom 1.45. zh detection uses `startsWith('zh')`.
+
+### §13.1 Example data
+Both apps, both languages:
+
+| EN code | EN name | ZH code | ZH name |
+|---|---|---|---|
+| `STAFF-ADM` | Administrative staff | `员工-行政` | 行政人员（校长室、教务处、财务） |
+| `STAFF-TCH` | Teaching staff | `员工-教师` | 任课教师 |
+| `STAFF-SUP` | Support staff (IT, facilities) | `员工-后勤` | 后勤保障（信息技术、总务） |
+| `STU-HS` | High school students | `学生-高中` | 高中部学生 |
+| `STU-MS` | Middle school students | `学生-初中` | 初中部学生 |
+| `STU-ES` | Elementary school students | `学生-小学` | 小学部学生 |
+
+- The EN profiles change from `Staff-*` to `STAFF-*`, from `Students-*` to `STU-*`, and
+  their exact entries to match.
+- Profile editor placeholders follow the same codes.
+- The ZH codes stay as they are; only names are added.
