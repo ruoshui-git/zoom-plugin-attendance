@@ -177,4 +177,30 @@ describe("AttendanceFilterPanel", () => {
     expect(onRows.mock.lastCall?.[0].map((row: any) => row.canonicalName)).toEqual(["Off", "On"]);
     expect(document.activeElement).toBe(container.querySelector('[data-filter-focus="camera:on"]'));
   });
+
+  it("keeps the manually ordered survivors and appends newcomers in profile order when live groups change", async () => {
+    const rows = (codes: string[]) => codes.map((group) => ({ canonicalName: group, group }));
+    const profile = { groupSortOrder: ["A*", "B*", "C*", "X*"] };
+    const { container, rerender } = render(AttendanceFilterPanel, { rows: rows(["A1", "B1", "C1", "X1"]), profile, mode: "roster" });
+    const order = () => Array.from(container.querySelectorAll<HTMLElement>('[data-filter-list="group"] [data-filter-focus]')).map((chip) => chip.dataset.filterFocus);
+    const sortables = vi.mocked(createSortable).mock.results.map(({ value }) => value.sortable);
+    const source = sortables.find(({ id }) => id === "group:C1")!;
+    const target = sortables.find(({ id }) => id === "group:A1")!;
+    const manager = source.manager!;
+    const { status } = manager.dragOperation;
+    status.set("dragging" as typeof status.current);
+    const operation = { ...manager.dragOperation.snapshot(), source: source.draggable, target: target.droppable };
+    manager.monitor.dispatch("dragstart", { operation, cancelable: false });
+    target.element!.before(source.element!);
+    manager.monitor.dispatch("dragend", { operation, canceled: false, suspend: () => ({ resume() {}, abort() {} }) });
+    manager.dragOperation.reset();
+    await tick();
+    await tick();
+    expect(order()).toEqual(["group:C1", "group:A1", "group:B1", "group:X1"]);
+
+    await rerender({ rows: rows(["X1", "B1", "C1", "B2", "A2"]), profile: { ...profile } });
+    expect(order()).toEqual(["group:C1", "group:B1", "group:X1", "group:A2", "group:B2"]);
+    await fireEvent.click(screen.getByRole("button", { name: "Reset All" }));
+    expect(order()).toEqual(["group:A2", "group:B1", "group:B2", "group:C1", "group:X1"]);
+  });
 });

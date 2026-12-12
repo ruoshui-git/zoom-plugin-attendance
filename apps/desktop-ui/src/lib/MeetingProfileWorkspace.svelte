@@ -7,8 +7,8 @@
   import GroupCode from "./common/GroupCode.svelte";
   import GroupPatternEditor from "./common/GroupPatternEditor.svelte";
   import { EXAMPLE_PROFILE_EDITOR_PLACEHOLDERS } from "./example-config-data";
-  import { matchesGroupSearch } from "./group-label";
-  import { groupOptionsWithCodes } from "./group-management";
+  import { groupIdentity, matchesGroupSearch } from "./group-label";
+  import { rebasePatterns } from "./group-management";
   import type { RosterGroup } from "./models";
   import { tick } from "svelte";
   import ImportPreviewSummary from "./common/ImportPreviewSummary.svelte";
@@ -48,11 +48,17 @@
     importFile: HTMLInputElement,
     preview: any = null,
     bulkActive = "",
-    bulkLate = "",
-    bulkReturn = "";
+    bulkLate: number | undefined = undefined,
+    bulkReturn: number | undefined = undefined;
+  type Snapshot = { revision: number; rows: any[] };
+  const patternFields = ["includedSubgroups", "groupSortOrder"] as const;
+  const editedFields = ["name", "description", "lateAfterMinutes", "returnWindowMinutes", "meetingIds", "topicKeywords", "active"] as const;
+  let draftSnapshot: Snapshot;
+  let bulkSnapshot: Snapshot;
+  let original: any;
+  let pickedCodes: Record<(typeof patternFields)[number], string[]>;
+  let bulkError = "";
   let previewHeading: HTMLHeadingElement;
-  $: draftGroups = groupOptionsWithCodes(groups, [...(draft.includedSubgroups || []), ...(draft.groupSortOrder || [])]
-    .filter((token: string) => !token.includes("*")));
   $: changes = preview?.changes || [];
   $: applicableCount = changes.filter((c: any) => !["reject", "rejected"].includes(String(c.action || c.status).toLowerCase()) && c.rejected !== true).length;
   function fields(value: any, before?: any) { if (!value || typeof value !== "object") return []; return Object.entries(value).filter(([key, val]) => key !== "id" && (!before || JSON.stringify(before[key]) !== JSON.stringify(val))); }
@@ -65,6 +71,8 @@
       .filter(Boolean);
   function start(p: any = null) {
     editing = p;
+    draftSnapshot = { revision, rows: profiles };
+    pickedCodes = { includedSubgroups: [], groupSortOrder: [] };
     draft = p
       ? {
           ...p,
@@ -85,20 +93,41 @@
           groupSortOrder: [],
           active: true,
         };
+    original = { ...draft };
     error = "";
     open = true;
   }
-  async function put(rows: any[]) {
-    await saveConfig("profiles", rows);
+  function reviewedProfiles(snapshot: Snapshot) {
+    return revision === snapshot.revision && profiles === snapshot.rows ? snapshot : { revision, rows: profiles };
+  }
+  async function put(rows: any[], expectedRevision = revision) {
+    await saveConfig("profiles", rows, expectedRevision);
   }
   async function save() {
-    const p = {
-      ...draft,
-      meetingIds: split(draft.meetingIds, true),
-      topicKeywords: split(draft.topicKeywords, true),
-    };
-    delete p.specialParticipants;
-    delete p.blacklist;
+    error = "";
+    const { rows, revision: reviewedRevision } = reviewedProfiles(draftSnapshot);
+    const current = editing ? rows.find((row) => row.id === editing.id) : undefined;
+    if (editing && !current) {
+      error = t("此考勤配置已被删除。", "This attendance profile was deleted.");
+      return;
+    }
+    const p = { ...current, id: draft.id };
+    for (const field of editedFields) {
+      if (!current || draft[field] !== original[field]) {
+        p[field] = field === "meetingIds" || field === "topicKeywords" ? split(draft[field], true) : draft[field];
+      }
+    }
+    for (const field of patternFields) {
+      const before = current ? original[field] : [];
+      const missing = pickedCodes[field].find((token) => !groups.some((entry) => groupIdentity(entry.code) === groupIdentity(token)));
+      if (missing) {
+        error = t(`分组“${missing}”已不存在。请移除该分组标签并重新选择。`, `Group “${missing}” no longer exists. Remove its chip and choose a group again.`);
+        return;
+      }
+      if (!current || JSON.stringify(draft[field]) !== JSON.stringify(before)) {
+        p[field] = rebasePatterns(before, draft[field], current?.[field] ?? []);
+      }
+    }
     if (!p.name.trim()) {
       error = t("名称为必填项", "Name is required");
       return;
@@ -117,9 +146,8 @@
     }
     try {
       await runBusy("profile-save", async () => { await put(
-        editing
-          ? profiles.map((x) => (x.id === p.id ? p : x))
-          : [...profiles, p],
+        current ? rows.map((row) => row.id === p.id ? p : row) : [...rows, p],
+        reviewedRevision,
       ); open = false; toast.success(editing ? t("考勤配置已更新。", "Attendance profile updated.") : t("已新增考勤配置。", "Attendance profile added.")); });
     } catch (e: any) {
       error = e.message;
@@ -172,32 +200,27 @@
     }
   }
   async function bulkEdit() {
-    if (!selected.length) return;
-    const rows = profiles.map((p) => {
-      if (!selected.includes(p.id) || p.id === "default-all") return p;
-      const n = { ...p };
-      if (bulkActive !== "") n.active = bulkActive === "true";
-      if (
-        bulkLate.trim() &&
-        Number.isInteger(Number(bulkLate)) &&
-        Number(bulkLate) > 0
-      )
-        n.lateAfterMinutes = Number(bulkLate);
-      if (
-        bulkReturn.trim() &&
-        Number.isInteger(Number(bulkReturn)) &&
-        Number(bulkReturn) > 0
-      )
-        n.returnWindowMinutes = Number(bulkReturn);
-      return n;
-    });
+    const ids = selected.filter((id) => id !== "default-all");
+    if (!ids.length) return;
+    bulkError = "";
+    const { rows, revision: reviewedRevision } = reviewedProfiles(bulkSnapshot);
+    const missing = ids.filter((id) => !rows.some((row) => row.id === id));
+    if (missing.length) {
+      selected = selected.filter((id) => !missing.includes(id));
+      bulkError = t(`所选考勤配置已被删除（${missing.join(", ")}）。请查看剩余选择。`, `Selected profiles were deleted (${missing.join(", ")}). Review the remaining selection.`);
+      return;
+    }
+    const patch = {
+      ...(bulkActive !== "" ? { active: bulkActive === "true" } : {}),
+      ...(bulkLate && Number.isInteger(bulkLate) && bulkLate > 0 ? { lateAfterMinutes: bulkLate } : {}),
+      ...(bulkReturn && Number.isInteger(bulkReturn) && bulkReturn > 0 ? { returnWindowMinutes: bulkReturn } : {}),
+    };
     try {
-      await runBusy("profile-bulk-save", async () => { await put(rows); toast.success(t(`已批量更新 ${selected.length} 个考勤配置。`, `Bulk updated ${selected.length} attendance profile(s).`)); });
+      await runBusy("profile-bulk-save", async () => { await put(rows.map((row) => ids.includes(row.id) ? { ...row, ...patch } : row), reviewedRevision); toast.success(t(`已批量更新 ${ids.length} 个考勤配置。`, `Bulk updated ${ids.length} attendance profile(s).`)); });
       bulkActive = "";
-      bulkLate = "";
-      bulkReturn = "";
+      bulkLate = bulkReturn = undefined;
     } catch (e: any) {
-      error = e.message;
+      bulkError = e.message;
       toast.error(`${t("批量更新失败：", "Bulk update failed: ")}${e.message}`);
     }
   }
@@ -331,7 +354,11 @@
       </button><span class="count-pill">
         {profiles.length}
         {t("条记录", "records")}
-      </span><button class="primary" onclick={() => (bulkMode = true)}>
+      </span><button class="primary" onclick={() => {
+        if (!bulkMode) bulkSnapshot = { revision, rows: profiles };
+        bulkError = "";
+        bulkMode = true;
+      }}>
         {t("批量管理", "Bulk Select")}
       </button><input
         bind:this={importFile}
@@ -402,7 +429,7 @@
       </button><button disabled={!selected.length || exporting} onclick={() => exportJson(selected)}>
         {exporting ? t("导出中…", "Exporting…") : t("导出所选", "Export selected")}
       </button>
-    </div>{/if}
+    </div>{#if bulkError}<p class="error" role="alert">{bulkError}</p>{/if}{/if}
   <div class="table-wrap">
     <table>
       <thead>
@@ -483,7 +510,8 @@
         {t("描述", "Description")}<textarea bind:value={draft.description}
         ></textarea>
       </label>
-      <GroupPatternEditor bind:values={draft.includedSubgroups} groups={draftGroups} {language}
+      <GroupPatternEditor bind:values={draft.includedSubgroups} {groups} {language}
+        onSelectionsChange={(tokens) => { pickedCodes.includedSubgroups = tokens; error = ""; }}
         label={t("纳入分组", "Included subgroups")} placeholder={placeholders.includedSubgroups} />
       <label>
         {t(
@@ -506,7 +534,8 @@
           "Topic keywords (comma separated)",
         )}<textarea bind:value={draft.topicKeywords}></textarea>
       </label>
-      <GroupPatternEditor bind:values={draft.groupSortOrder} groups={draftGroups} {language}
+      <GroupPatternEditor bind:values={draft.groupSortOrder} {groups} {language}
+        onSelectionsChange={(tokens) => { pickedCodes.groupSortOrder = tokens; error = ""; }}
         label={t("分组排序", "Group sort order")} placeholder={placeholders.groupSortOrder} reorder />
       <label class="check">
         <input type="checkbox" bind:checked={draft.active} />{t(

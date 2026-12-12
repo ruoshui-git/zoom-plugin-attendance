@@ -15,7 +15,7 @@
   import { busyKeys, runBusy } from "./busy";
   import { buildPinyin, normalizeSearchName } from "./name-search";
   import { groupIdentity, matchesGroupSearch } from "./group-label";
-  import type { RosterGroup } from "./models";
+  import type { RosterGroup, RosterPerson } from "./models";
   $: saving = $busyKeys.has(`config-${tab}-save`);
   $: deleting = $busyKeys.has(`config-${tab}-delete`);
   $: bulkSaving = $busyKeys.has(`config-${tab}-bulk-save`);
@@ -40,6 +40,11 @@
   let selected: (number | string)[] = [];
   let form: any = null;
   let editing = -1;
+  let rosterGroupPicked = false;
+  type RosterSnapshot = { revision: number; rows: RosterPerson[] };
+  type RosterFields = Pick<RosterPerson, "canonicalName" | "pinyin" | "active" | "group">;
+  let rosterDraft: RosterSnapshot & { original: RosterFields; personId?: number };
+  let bulkDraft: RosterSnapshot & { ids: (number | string)[] };
   let autoPinyin = true;
   let error = "";
   let bulkOpen = false,
@@ -128,13 +133,13 @@
         ) * (descending ? -1 : 1),
     );
   async function save(key: string, value: any, revision: number) {
-    void revision;
-    await saveConfig(key, value);
+    await saveConfig(key, value, revision);
     if (key !== "roster") onSaved();
   }
   async function createGroup(code: string) {
     try {
       await saveRosterGroups([...groups, { code, name: "" }], groupsRevision);
+      await tick();
     } catch (cause) {
       if (cause instanceof GroupApiError && cause.data.error === "stale_revision") {
         await loadConfig();
@@ -153,8 +158,10 @@
             : { zoomName: "", personId: "", notes: "" }),
         };
     if (tab === "roster") {
+      rosterGroupPicked = false;
       autoPinyin = !form.pinyin?.trim();
       if (autoPinyin) form.pinyin = buildPinyin(form.canonicalName.trim());
+      rosterDraft = { revision: rosterRevision, rows: roster, original: { ...form }, personId: item?.personId };
     }
     error = "";
   }
@@ -162,44 +169,65 @@
     form.canonicalName = (event.currentTarget as HTMLInputElement).value;
     if (autoPinyin) form.pinyin = buildPinyin(form.canonicalName.trim());
   }
+  function reviewedRoster(snapshot: RosterSnapshot): RosterSnapshot {
+    return rosterRevision === snapshot.revision && roster === snapshot.rows ? snapshot : { revision: rosterRevision, rows: roster };
+  }
+  function checkGroupSelection(group: string | null) {
+    const code = groupIdentity(group);
+    if (code && !groups.some((entry) => groupIdentity(entry.code) === code)) {
+      throw Error(t(`分组“${code}”已不存在。请重新选择分组。`, `Group “${code}” no longer exists. Choose a group again.`));
+    }
+  }
+  async function submitRoster() {
+    const { rows, revision } = reviewedRoster(rosterDraft);
+    const { original, personId } = rosterDraft;
+    const current = personId === undefined ? undefined : rows.find((row) => row.personId === personId);
+    if (personId !== undefined && !current) throw Error(t("此人员已被删除。", "This person was deleted."));
+    const patch: Partial<RosterFields> = {};
+    if (!current || form.canonicalName !== original.canonicalName) {
+      const name = form.canonicalName.trim();
+      if (!name) throw Error(t("姓名不能为空", "Canonical name is required"));
+      patch.canonicalName = name;
+    }
+    if (!current || form.pinyin !== original.pinyin || (patch.canonicalName && autoPinyin)) {
+      patch.pinyin = form.pinyin?.trim() ? form.pinyin : buildPinyin(patch.canonicalName ?? current?.canonicalName ?? "");
+    }
+    if (!current || form.active !== original.active) patch.active = form.active;
+    const changedGroup = !current || groupIdentity(form.group) !== groupIdentity(original.group);
+    if (changedGroup || rosterGroupPicked) checkGroupSelection(form.group);
+    if (changedGroup) {
+      patch.group = groupIdentity(form.group);
+    }
+    const updated = {
+      ...current,
+      ...patch,
+      personId: personId ?? Math.max(0, ...rows.map((row) => row.personId || 0)) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    await save("roster", current ? rows.map((row) => row.personId === personId ? updated : row) : [...rows, updated], revision);
+  }
   async function submit() {
+    error = "";
     try {
       const key = tab;
-      const rows = [...(key === "roster" ? roster : aliases)];
-      if (key === "roster") {
-        form.canonicalName = form.canonicalName.trim();
-        if (!form.canonicalName)
-          throw Error(t("姓名不能为空", "Canonical name is required"));
-        if (!form.pinyin?.trim()) form.pinyin = buildPinyin(form.canonicalName);
-        if (!groupIdentity(form.group)) form.group = "";
-        form.personId =
-          editing < 0
-            ? Math.max(0, ...rows.map((x: any) => x.personId || 0)) + 1
-            : rows[editing].personId;
-        form.updatedAt = new Date().toISOString();
-      } else {
-        form.zoomName = form.zoomName.trim();
-        if (!form.zoomName)
-          throw Error(t("昵称不能为空", "Nickname is required"));
-        if (
-          !roster.some((x: any) => Number(x.personId) === Number(form.personId))
-        )
-          throw Error(t("请选择花名册人员", "Choose a roster person"));
-        if (
-          aliases.some(
-            (x: any, i: number) =>
-              i !== editing &&
-              (x.zoomName || x.alias).toLowerCase() ===
-                form.zoomName.toLowerCase(),
-          )
-        )
-          throw Error(t("昵称已存在", "Nickname already exists"));
-        form.personId = Number(form.personId);
-      }
-      if (editing < 0) rows.push(form);
-      else rows[editing] = form;
       await runBusy(`config-${key}-save`, async () => {
-        await save(key, rows, key === "roster" ? rosterRevision : aliasesRevision);
+        if (key === "roster") await submitRoster();
+        else {
+          const rows = [...aliases];
+          form.zoomName = form.zoomName.trim();
+          if (!form.zoomName) throw Error(t("昵称不能为空", "Nickname is required"));
+          if (!roster.some((row) => Number(row.personId) === Number(form.personId))) {
+            throw Error(t("请选择花名册人员", "Choose a roster person"));
+          }
+          if (aliases.some((row, index) => index !== editing &&
+              (row.zoomName || row.alias).toLowerCase() === form.zoomName.toLowerCase())) {
+            throw Error(t("昵称已存在", "Nickname already exists"));
+          }
+          form.personId = Number(form.personId);
+          if (editing < 0) rows.push(form);
+          else rows[editing] = form;
+          await save(key, rows, aliasesRevision);
+        }
         form = null;
         toast.success(editing < 0 ? (key === "roster" ? t("花名册已添加。", "Roster row added.") : t("名称匹配已添加。", "Name matching added.")) : (key === "roster" ? t("花名册已更新。", "Roster row updated.") : t("名称匹配已更新。", "Name matching updated.")));
       });
@@ -250,33 +278,45 @@
     }
   }
   function bulkEdit() {
+    error = "";
     bulkGroup = null;
     bulkActive = "";
     bulkPerson = "";
     bulkNotes = "";
+    bulkDraft = { revision: rosterRevision, rows: roster, ids: [...selected] };
     bulkOpen = true;
   }
   async function applyBulk() {
-    let rows = (tab === "roster" ? roster : aliases).map((x: any) => {
-      if (!selected.includes(rowKey(x))) return x;
-      if (tab === "roster")
-        return {
-          ...x,
-          ...(bulkGroup !== null ? { group: bulkGroup } : {}),
-          ...(bulkActive ? { active: bulkActive === "true" } : {}),
-        };
-      return {
-        ...x,
-        ...(bulkPerson ? { personId: Number(bulkPerson) } : {}),
-        ...(bulkNotes.trim() ? { notes: bulkNotes.trim() } : {}),
-      };
-    });
+    error = "";
     try {
-      await runBusy(`config-${tab}-bulk-save`, async () => { await save(
-        tab,
-        rows,
-        tab === "roster" ? rosterRevision : aliasesRevision,
-      ); bulkOpen = false; toast.success(t(`已批量更新 ${selected.length} 位${tab === "roster" ? "花名册人员" : "名称匹配"}。`, `Bulk updated ${selected.length} ${tab === "roster" ? "roster row(s)" : "name match(es)"}.`)); });
+      await runBusy(`config-${tab}-bulk-save`, async () => {
+        const isRoster = tab === "roster";
+        const ids = isRoster ? bulkDraft.ids : selected;
+        if (!ids.length) return;
+        if (isRoster) {
+          const { rows, revision } = reviewedRoster(bulkDraft);
+          const missing = ids.filter((id) => !rows.some((row) => row.personId === id));
+          if (missing.length) {
+            selected = selected.filter((id) => !missing.includes(id));
+            bulkDraft = { rows, revision, ids: ids.filter((id) => !missing.includes(id)) };
+            throw Error(t(`所选人员已被删除（${missing.join(", ")}）。请查看剩余选择。`, `Selected people were deleted (${missing.join(", ")}). Review the remaining selection.`));
+          }
+          checkGroupSelection(bulkGroup);
+          await save("roster", rows.map((row) => ids.includes(row.personId) ? {
+            ...row,
+            ...(bulkGroup !== null ? { group: groupIdentity(bulkGroup) } : {}),
+            ...(bulkActive ? { active: bulkActive === "true" } : {}),
+          } : row), revision);
+        } else {
+          await save("aliases", aliases.map((row) => ids.includes(rowKey(row)) ? {
+            ...row,
+            ...(bulkPerson ? { personId: Number(bulkPerson) } : {}),
+            ...(bulkNotes.trim() ? { notes: bulkNotes.trim() } : {}),
+          } : row), aliasesRevision);
+        }
+        bulkOpen = false;
+        toast.success(t(`已批量更新 ${ids.length} 位${isRoster ? "花名册人员" : "名称匹配"}。`, `Bulk updated ${ids.length} ${isRoster ? "roster row(s)" : "name match(es)"}.`));
+      });
     } catch (e: any) {
       error = e.message;
       toast.error(`${t("批量更新失败：", "Bulk update failed: ")}${e.message}`);
@@ -454,7 +494,7 @@
         {t(`已选择 ${selected.length} 项`, `${selected.length} selected`)}
       </span>
     </div>{/if}
-  {#if error}<p class="error">{error}</p>{/if}
+  {#if error && !form && !bulkOpen && !preview}<p class="error">{error}</p>{/if}
   <div class="table-wrap">
     <table>
       <thead>
@@ -581,7 +621,8 @@
             placeholder={t("留空自动生成", "Auto-generated when blank")}
           />
         </label><div class="group-field">
-          {t("分组代码", "Group code")}<GroupPicker label={t("分组代码", "Group code")} {groups} {language} bind:value={form.group} onCreate={createGroup} />
+          {t("分组代码", "Group code")}<GroupPicker label={t("分组代码", "Group code")} {groups} {language} bind:value={form.group} onCreate={createGroup}
+            onSelect={() => { rosterGroupPicked = true; error = ""; }} />
         </div><label class="check">
           <input type="checkbox" bind:checked={form.active} />
           {t("启用", "Active")}
@@ -600,7 +641,7 @@
           />
         </label><label>
           {t("备注", "Notes")}<textarea bind:value={form.notes}></textarea>
-        </label>{/if}{#if error}<p class="error">{error}</p>{/if}<FormActions
+        </label>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}<FormActions
         submitLabel={t("保存", "Save")}
         cancelLabel={t("取消", "Cancel")}
         onSubmit={submit}
@@ -614,9 +655,9 @@
   </div>{/if}
 {#if bulkOpen}<div class="overlay">
     <section class="slide-panel">
-      <h2>{t("批量编辑", "Bulk edit")} · {selected.length}</h2>
+      <h2>{t("批量编辑", "Bulk edit")} · {tab === "roster" ? bulkDraft.ids.length : selected.length}</h2>
       {#if tab === "roster"}<div class="group-field">
-          {t("分组代码", "Group code")}<GroupPicker label={t("分组代码", "Group code")} {groups} {language} bind:value={bulkGroup} keepCurrent onCreate={createGroup} />
+          {t("分组代码", "Group code")}<GroupPicker label={t("分组代码", "Group code")} {groups} {language} bind:value={bulkGroup} keepCurrent onCreate={createGroup} onSelect={() => error = ""} />
         </div><label>
           {t("启用状态", "Active status")}<select bind:value={bulkActive}>
             <option value="">{t("保持不变", "Keep unchanged")}</option><option
@@ -640,11 +681,12 @@
           {t("备注（留空保持不变）", "Notes (blank keeps current)")}<input
             bind:value={bulkNotes}
           />
-        </label>{/if}<FormActions
+        </label>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}<FormActions
         submitLabel={t("应用", "Apply")}
         cancelLabel={t("取消", "Cancel")}
         onSubmit={applyBulk}
         onCancel={() => (bulkOpen = false)}
+        disabled={tab === "roster" && !bulkDraft.ids.length}
         busy={bulkSaving}
         busyLabel={t("应用中…", "Applying…")}
       />

@@ -30,7 +30,7 @@
   let disabledSections: string[] = [];
   let filterOpen = initiallyOpen, appliedFilterDefault = !initiallyOpen;
   let sectionOrder = ["expectation", "group", "camera"], expectationOrder = ["expected", "unexpected"], groupOrder: string[] = [], cameraOrder = ["on", "off", "unknown"], selectedCamera = ["on", "off", "unknown"];
-  let groupNames: string[] = [], previousGroups: string[] = [], lastProfileOrderKey = "", expectations = ["expected", "unexpected"], selectedGroups: string[] = [];
+  let groupNames: string[] = [], previousGroups: string[] = [], lastProfileId: string | undefined, manualGroupOrder = false, expectations = ["expected", "unexpected"], selectedGroups: string[] = [];
   let expectationOpen = true, groupOpen = true, cameraOpen = true, search = "", groupSearch = "";
   const sensors = [PointerSensor.configure({ activationConstraints: [new PointerActivationConstraints.Distance({ value: 5 })] })];
   $: t = (zh: string, en: string) => language.startsWith("zh") ? zh : en;
@@ -42,8 +42,18 @@
     ...rows.map((row) => groupIdentity(row.group)),
   ])];
   $: profileGroupOrder = profile?.groupSortOrder?.length ? sortGroupsByProfilePatterns(groupNames, profile.groupSortOrder) : [...groupNames].sort(compareGroupCodes);
-  $: profileOrderKey = JSON.stringify(profileGroupOrder);
-  $: if (profileOrderKey !== lastProfileOrderKey) { lastProfileOrderKey = profileOrderKey; groupOrder = [...profileGroupOrder]; }
+  $: syncGroupOrder(profileGroupOrder, profile?.id);
+  function keepGroupOrder(order: string[], available: string[]) {
+    return [...order.filter((code) => available.includes(code)), ...available.filter((code) => !order.includes(code))];
+  }
+  function syncGroupOrder(defaultOrder: string[], profileId?: string) {
+    if (profileId !== lastProfileId) {
+      lastProfileId = profileId;
+      manualGroupOrder = false;
+    }
+    const next = manualGroupOrder ? keepGroupOrder(groupOrder, defaultOrder) : defaultOrder;
+    if (next.length !== groupOrder.length || next.some((code, index) => code !== groupOrder[index])) groupOrder = next;
+  }
   $: syncGroups(groupNames);
   function syncGroups(codes: string[]) {
     selectedGroups = codes.filter((group) => selectedGroups.includes(group) || !previousGroups.includes(group));
@@ -75,6 +85,7 @@
     if (!list) return;
 
     const current = { sections: sectionOrder, groups: groupOrder, expectations: expectationOrder, cameras: cameraOrder };
+    const profileId = profile?.id;
     const next = applyFilterDragEnd(current, event, move, visibleSections);
     const body = filterBody;
     const initialFocus = focusAtDragStart;
@@ -90,7 +101,10 @@
         ? active.getAttribute('data-filter-focus') : null;
 
       if (list === 'section' && sectionOrder === current.sections) sectionOrder = next.sections;
-      if (list === 'group' && groupOrder === current.groups) groupOrder = next.groups;
+      if (list === 'group' && profile?.id === profileId && next.groups.some((code, index) => code !== current.groups[index])) {
+        groupOrder = keepGroupOrder(next.groups, groupOrder);
+        manualGroupOrder = true;
+      }
       if (list === 'expectation' && expectationOrder === current.expectations) expectationOrder = next.expectations;
       if (list === 'camera' && cameraOrder === current.cameras) cameraOrder = next.cameras ?? current.cameras;
       dropVersions[list] += 1;
@@ -147,7 +161,7 @@
     sortKey = key;
   }
   function setAllOpen(open: boolean) { expectationOpen = open; groupOpen = open; cameraOpen = open; }
-  function reset() { activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedCamera = ["on", "off", "unknown"]; cameraOrder = ["on", "off", "unknown"]; selectedGroups = [...groupNames]; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group", "camera"]; disabledSections = []; search = ""; groupSearch = ""; sortKey = 'name'; ascending = true; }
+  function reset() { dropScheduler.cancel(); activeFilter = ""; onActiveFilterChange(""); expectations = ["expected", "unexpected"]; expectationOrder = ["expected", "unexpected"]; selectedCamera = ["on", "off", "unknown"]; cameraOrder = ["on", "off", "unknown"]; selectedGroups = [...groupNames]; manualGroupOrder = false; groupOrder = [...profileGroupOrder]; sectionOrder = ["expectation", "group", "camera"]; disabledSections = []; search = ""; groupSearch = ""; sortKey = 'name'; ascending = true; }
   export function resetFilters() { reset(); }
 </script>
 

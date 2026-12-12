@@ -10,6 +10,7 @@
     get,
     refresh,
     loadConfig,
+    reloadGroupConfiguration,
     loadState,
     loadRecordEvents,
     refreshViewedRecord,
@@ -64,7 +65,13 @@
     ws.onclose = () => connected.set(false);
     ws.onerror = () => connected.set(false);
     ws.onmessage = (event) => {
-      const message = JSON.parse(event.data);
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      if (!message || typeof message !== "object") return;
+      if (message.type === "config_changed" && Object.keys(message).length === 1) {
+        void reloadGroupConfiguration();
+        return;
+      }
       if (message.type === "zoom_status") {
         zoom.set(message);
         return;

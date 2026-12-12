@@ -122,4 +122,33 @@ describe("Groups workspace", () => {
     await fireEvent.click(refreshed);
     expect(api.commitRosterGroupsCsv).toHaveBeenLastCalledWith({ csv, expectedRevisions: updated });
   });
+
+  it("renders the accepted delete impact from the server even when the local configuration is stale", async () => {
+    vi.mocked(api.previewRosterGroupsCsv).mockResolvedValue({
+      expectedRevisions: { groups: 4, roster: 5, profiles: 6 },
+      value: [],
+      changes: [{ row: 2, action: "Delete", code: "A2", before: groups[0], after: null, notes: "", impact: {
+        total: 12, inactive: 3, affected: [
+          { id: "current", name: "Server profile", scope: true, sort: true, losses: [{ field: "groupSortOrder", token: "A*" }] },
+          { id: "unnamed", name: "", scope: false, sort: true, losses: [] },
+        ],
+      } }],
+    });
+    render(GroupsWorkspace, { groups, revisions, roster: [{ group: "A2" }], profiles: [profile("stale", "Old profile", ["A2"])] });
+    expect(screen.getByText("3 records").closest(".panel-title")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Export CSV" }).closest(".panel-title")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Import CSV" }));
+    await fireEvent.input(screen.getByLabelText("CSV content"), { target: { value: "code,delete\nA2,yes" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    const dialog = await screen.findByRole("dialog", { name: "Groups import preview" });
+    expect(dialog.textContent).toContain("Members affected · 12 (3 inactive)");
+    expect(dialog.textContent).toContain("Profiles affected · 2");
+    expect(dialog.textContent).toMatch(/Server profile\s*· Included groups\s*· Group sort order/);
+    const loss = within(dialog).getByText("A*").closest("div");
+    expect(loss?.textContent).toMatch(/^Group sort order\s*·/);
+    expect(loss?.textContent).toContain("will no longer match");
+    expect(dialog.textContent).toMatch(/unnamed\s*· Group sort order/);
+    expect(dialog.textContent).not.toContain("Old profile");
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Commit 1 change" }).disabled).toBe(false);
+  });
 });
