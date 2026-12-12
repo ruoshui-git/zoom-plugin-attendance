@@ -107,7 +107,16 @@ describe("Groups workspace", () => {
       .mockResolvedValueOnce({ expectedRevisions: updated, changes, value: [] });
     vi.mocked(api.commitRosterGroupsCsv).mockRejectedValueOnce(new api.GroupApiError(409, { error: "stale_revision", key: "groups", revision: 9 }));
     render(GroupsWorkspace, { groups, revisions, exportLanguage: "zh-Hans" });
-    expect(screen.getByRole("link", { name: "Export CSV" }).getAttribute("href")).toBe("/api/config/groups/export?language=zh");
+    const downloadPaths: (string | null)[] = [];
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloadPaths.push(this.getAttribute("href"));
+    });
+    try {
+      await fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      expect(downloadPaths).toEqual(["/api/config/groups/export?language=zh"]);
+    } finally {
+      download.mockRestore();
+    }
     await fireEvent.click(screen.getByRole("button", { name: "Import CSV" }));
     await fireEvent.input(screen.getByLabelText("CSV content"), { target: { value: csv } });
     await fireEvent.click(screen.getByRole("button", { name: "Preview" }));
@@ -136,7 +145,7 @@ describe("Groups workspace", () => {
     });
     render(GroupsWorkspace, { groups, revisions, roster: [{ group: "A2" }], profiles: [profile("stale", "Old profile", ["A2"])] });
     expect(screen.getByText("3 records").closest(".panel-title")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Export CSV" }).closest(".panel-title")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export CSV" }).closest(".panel-title")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Import CSV" }));
     await fireEvent.input(screen.getByLabelText("CSV content"), { target: { value: "code,delete\nA2,yes" } });
     await fireEvent.click(screen.getByRole("button", { name: "Preview" }));

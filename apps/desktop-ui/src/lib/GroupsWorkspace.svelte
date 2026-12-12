@@ -20,6 +20,13 @@
   export let language = "en";
   export let exportLanguage = "en";
 
+  function exportCsv() {
+    const link = document.createElement("a");
+    link.href = rosterGroupsCsvExportUrl(exportLanguage);
+    link.download = "";
+    link.click();
+  }
+
   type Review = {
     from: string;
     to?: string;
@@ -200,7 +207,7 @@
     <div class="actions">
       <button class="primary" onclick={() => edit(null)}><span aria-hidden="true">＋</span> {t("添加分组", "Add group")}</button>
       <button onclick={startImport}>{t("导入 CSV", "Import CSV")}</button>
-      <a class="export-button" href={rosterGroupsCsvExportUrl(exportLanguage)} download>{t("导出 CSV", "Export CSV")}</a>
+      <button type="button" onclick={exportCsv}>{t("导出 CSV", "Export CSV")}</button>
       <span class="count-pill">{groups.length} {t("条记录", "records")}</span>
     </div>
   </div>
@@ -321,9 +328,6 @@
   .panel-title { flex-wrap: wrap; }
   .toolbar { padding: 10px 0; }
   .count-pill { padding: 7px 13px; border-radius: 20px; background: #f1f3f7; color: #516078; font-size: 12px; font-weight: 650; white-space: nowrap; }
-  .export-button { display: inline-flex; align-items: center; min-height: 30px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: #3d3d56; font-size: 12px; line-height: 1.35; text-decoration: none; transition: background .15s, border-color .15s; }
-  .export-button:hover { border-color: #aab9d0; background: #f8faff; }
-  .export-button:focus-visible { outline: 3px solid #2866df35; outline-offset: 1px; }
   .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
   table { width: 100%; border-collapse: collapse; }
   th, td { padding: 8px; text-align: left; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
