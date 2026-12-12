@@ -80,7 +80,7 @@ describe("RecordDetail attendance filters", () => {
       raiseHandEntries: [{ timestamp, screenName: "张伟", action: "raise" }],
     });
     render(RecordDetail);
-    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "Li Ming" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: /Search names/ }), { target: { value: "Li Ming" } });
     expect(screen.getByText("李明")).toBeTruthy();
     expect(screen.queryByText("张伟")).toBeNull();
 
@@ -218,7 +218,7 @@ describe("RecordDetail attendance filters", () => {
     unmount();
     record.set({ rows: [{ canonicalName: "Ada", currentStatus: "present", hasBeenSeen: true, tags: ["seen"] }], summary: { total: 1 }, loading: false });
     render(RecordDetail);
-    await fireEvent.input(screen.getByRole("textbox", { name: "Search names" }), { target: { value: "nobody" } });
+    await fireEvent.input(screen.getByRole("textbox", { name: /Search names/ }), { target: { value: "nobody" } });
     expect(screen.getByText(/No participants match the current filters/)).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     expect(screen.queryByText(/No participants match/)).toBeNull();

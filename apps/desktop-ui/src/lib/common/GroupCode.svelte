@@ -11,7 +11,7 @@
 
   $: display = groupDisplay(code, groups, language);
   $: wildcard = pattern && typeof code === "string" && code.includes("*");
-  $: label = wildcard ? String(code) : display.label;
+  $: label = pattern && typeof code === "string" && code ? code : display.label;
   $: matches = wildcard ? groups.map((group) => groupIdentity(group.code))
     .filter((group) => group && groupPatternMatches(String(code), group)).sort(compareGroupCodes) : [];
   $: hint = wildcard ? (matches.join(", ") || (language.startsWith("zh") ? "没有匹配的分组" : "No matching groups")) : display.name;

@@ -28,6 +28,7 @@
   import {
     get,
     refresh,
+    reloadGroupConfiguration,
     loadConfig,
     saveConfig,
     saveSettings,
@@ -86,6 +87,7 @@
     ["roster", "花名册", "Roster"],
     ["aliases", "名称匹配", "Name matching"],
     ["profiles", "考勤配置", "Attendance profiles"],
+    ["groups", "分组", "Groups"],
   ] as const;
   type PresetPreview = {
     current: Record<string, number>;
@@ -168,8 +170,8 @@
       try {
         const fileData = JSON.parse(await file.text());
         // Send only configuration, including when a full backup was selected.
-        const { version, schemaVersion, rosterPeople, aliasMappings, attendanceProfiles, settings } = fileData;
-        const data = { version, schemaVersion, rosterPeople, aliasMappings, attendanceProfiles, settings };
+        const { version, schemaVersion, rosterPeople, aliasMappings, attendanceProfiles, rosterGroups, settings } = fileData;
+        const data = { version, schemaVersion, rosterPeople, aliasMappings, attendanceProfiles, rosterGroups, settings };
         const response = await fetch(`${presetEndpoint}/preview`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -202,7 +204,7 @@
           throw Error(error.message || t("无法导入此预设。", "Could not import this preset."));
         }
         presetPreview = null;
-        await Promise.all([loadConfig(), refresh()]);
+        await reloadGroupConfiguration();
         toast.success(t("配置预设已导入。", "Configuration preset imported."));
       } catch (error) {
         toast.error(error instanceof Error ? error.message : t("无法导入此预设。", "Could not import this preset."));
@@ -331,7 +333,7 @@
     <div class="restore-preview"><h3>{t('备份预览','Backup preview')}</h3>
       <p>{t('备份版本','Backup Version')}: {restorePreview.summary.version}　{t('备份时间','Backed Up At')}: {restorePreview.summary.exportedAt}</p>
       <table><thead><tr><th>{t('数据区域','Data Area')}</th><th>{t('当前本地','Current Local')}</th><th>{t('备份内容','Backup Content')}</th><th>{t('内容说明','What This Contains')}</th></tr></thead><tbody>
-        {#each [['records','考勤记录','Attendance records'],['roster','花名册','Roster'],['aliases','名称匹配','Name matching'],['profiles','考勤配置','Attendance profiles']] as row}
+        {#each [['records','考勤记录','Attendance records'],['roster','花名册','Roster'],['aliases','名称匹配','Name matching'],['profiles','考勤配置','Attendance profiles'],['groups','分组','Groups']] as row}
           <tr><td>{t(row[1],row[2])}</td><td>{restorePreview.summary.current[row[0]]}</td><td>{restorePreview.summary.backup[row[0]]}</td><td>{t('将被完整替换','Replaced by backup content')}</td></tr>
         {/each}
       </tbody></table><button class="danger" onclick={commitRestore} disabled={restoreBusy}>{restoreBusy ? t('恢复中…','Restoring…') : t('恢复','Restore')}</button><button onclick={()=>restorePreview=null} disabled={restoreBusy}>{t('取消','Cancel')}</button>

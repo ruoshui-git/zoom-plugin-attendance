@@ -4,14 +4,18 @@
   import { onMount } from "svelte";
   import FormActions from "./common/FormActions.svelte";
   import RosterPicker from "./common/RosterPicker.svelte";
+  import GroupPicker from "./common/GroupPicker.svelte";
+  import GroupCode from "./common/GroupCode.svelte";
   import ImportWorkflowPanel from "./common/ImportWorkflowPanel.svelte";
   import { confirmDialog } from "./ui";
-  import { saveConfig } from "./api";
+  import { GroupApiError, loadConfig, reloadGroupConfiguration, saveConfig, saveRosterGroups } from "./api";
   import { tick } from "svelte";
   import ImportPreviewSummary from "./common/ImportPreviewSummary.svelte";
   import { toast } from "./toast";
   import { busyKeys, runBusy } from "./busy";
   import { buildPinyin, normalizeSearchName } from "./name-search";
+  import { groupIdentity, matchesGroupSearch } from "./group-label";
+  import type { RosterGroup } from "./models";
   $: saving = $busyKeys.has(`config-${tab}-save`);
   $: deleting = $busyKeys.has(`config-${tab}-delete`);
   $: bulkSaving = $busyKeys.has(`config-${tab}-bulk-save`);
@@ -20,14 +24,17 @@
   export let language = "en";
   export let exportLanguage = "en";
   export let roster: any[] = [];
+  export let groups: RosterGroup[] = [];
   export let aliases: any[] = [];
   export let rosterRevision = 0;
+  export let groupsRevision = 0;
   export let aliasesRevision = 0;
   export let onSaved: () => void = () => {};
   export let activeTab: "roster" | "aliases" = "roster";
   $: tab = activeTab;
   let bulkMode = false;
   let filters: Record<string, string> = {};
+  let combinedSearch = "";
   let sortKey = "personId";
   let descending = false;
   let selected: (number | string)[] = [];
@@ -36,7 +43,7 @@
   let autoPinyin = true;
   let error = "";
   let bulkOpen = false,
-    bulkGroup = "",
+    bulkGroup: string | null = null,
     bulkActive = "",
     bulkPerson = "",
     bulkNotes = "";
@@ -65,7 +72,7 @@
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
   });
-  const zh = () => language === "zh-CN";
+  const zh = () => language.startsWith("zh");
   const t = (c: string, e: string) => (zh() ? c : e);
   function importActionLabel(action: unknown) {
     switch (String(action).toLowerCase()) {
@@ -80,6 +87,10 @@
     tab === "roster" ? r.personId : (r.id ?? (r.zoomName || r.alias));
   $: data = (tab === "roster" ? roster : aliases)
     .filter((x: any) => {
+      const term = normalizeSearchName(combinedSearch);
+      if (tab === "roster" && combinedSearch.trim()
+        && !matchesGroupSearch(x.group, groups, combinedSearch, language)
+        && !(term && [x.personId, x.canonicalName, x.pinyin].some((value) => normalizeSearchName(String(value ?? "")).includes(term)))) return false;
       const values =
         tab === "roster"
           ? [
@@ -99,7 +110,9 @@
       return values.every(
         (v: any, i: number) =>
           !filters[String(i)] ||
-          (tab === "roster" && i === 2
+          (tab === "roster" && i === 3
+            ? matchesGroupSearch(v, groups, filters[String(i)], language)
+            : tab === "roster" && i === 2
             ? normalizeSearchName(String(v ?? "")).includes(normalizeSearchName(filters[String(i)]))
             : String(v ?? "")
             .toLowerCase()
@@ -117,7 +130,18 @@
   async function save(key: string, value: any, revision: number) {
     void revision;
     await saveConfig(key, value);
-    onSaved();
+    if (key !== "roster") onSaved();
+  }
+  async function createGroup(code: string) {
+    try {
+      await saveRosterGroups([...groups, { code, name: "" }], groupsRevision);
+    } catch (cause) {
+      if (cause instanceof GroupApiError && cause.data.error === "stale_revision") {
+        await loadConfig();
+        throw Error(t("分组已刷新。请再次查看分组后重试。", "Groups reloaded. Review the options and try again."));
+      }
+      throw cause;
+    }
   }
   function open(item?: any, index = -1) {
     editing = index;
@@ -147,6 +171,7 @@
         if (!form.canonicalName)
           throw Error(t("姓名不能为空", "Canonical name is required"));
         if (!form.pinyin?.trim()) form.pinyin = buildPinyin(form.canonicalName);
+        if (!groupIdentity(form.group)) form.group = "";
         form.personId =
           editing < 0
             ? Math.max(0, ...rows.map((x: any) => x.personId || 0)) + 1
@@ -225,7 +250,7 @@
     }
   }
   function bulkEdit() {
-    bulkGroup = "";
+    bulkGroup = null;
     bulkActive = "";
     bulkPerson = "";
     bulkNotes = "";
@@ -237,7 +262,7 @@
       if (tab === "roster")
         return {
           ...x,
-          ...(bulkGroup.trim() ? { group: bulkGroup.trim() } : {}),
+          ...(bulkGroup !== null ? { group: bulkGroup } : {}),
           ...(bulkActive ? { active: bulkActive === "true" } : {}),
         };
       return {
@@ -294,7 +319,7 @@
   }
   async function exportCsv(ids: (number | string)[] = []) {
     await runBusy(`config-${tab}-export`, async () => { try {
-    const lang = exportLanguage === "zh" ? "zh" : "en";
+    const lang = exportLanguage.startsWith("zh") ? "zh" : "en";
     const url = `/api/config/${tab}/export?language=${lang}${ids.length ? `&selected=${encodeURIComponent(ids.join("|"))}` : ""}`;
     const a = document.createElement("a");
     a.href = url;
@@ -335,7 +360,8 @@
       importText = "";
       importBytes = null;
       pasteOpen = false;
-      onSaved();
+      if (importType === "roster") await reloadGroupConfiguration();
+      else onSaved();
       toast.success(importType === "roster" ? t("花名册导入成功。", "Roster imported successfully.") : t("名称匹配导入成功。", "Name matching imported successfully."));
     } catch (e: any) {
       error = e.message; toast.error(e.message);
@@ -397,6 +423,10 @@
       />
     </div>
   </div>
+  {#if tab === "roster"}
+    <div class="toolbar"><input type="search" bind:value={combinedSearch} aria-label={t("搜索花名册", "Search roster")}
+      placeholder={t("搜索姓名、拼音、编号或分组", "Search name, pinyin, ID or group")} /></div>
+  {/if}
   {#if bulkMode}<div class="toolbar">
       <button onclick={() => (selected = data.map((x: any) => rowKey(x)))}>
         {t("全选筛选结果", "Select all filtered")}
@@ -504,7 +534,7 @@
               >
                 <b>{item.canonicalName}</b>
               </td><td>{item.pinyin || "—"}</td><td>
-                {item.group || t("未分组", "Ungrouped")}
+                <GroupCode code={item.group} {groups} {language} />
               </td><td>
                 <i class:inactive={item.active === false} class="status-dot"
                 ></i>
@@ -550,9 +580,9 @@
             oninput={(event) => { autoPinyin = !event.currentTarget.value.trim(); }}
             placeholder={t("留空自动生成", "Auto-generated when blank")}
           />
-        </label><label>
-          {t("分组", "Group")}<input bind:value={form.group} />
-        </label><label class="check">
+        </label><div class="group-field">
+          {t("分组", "Group")}<GroupPicker label={t("分组", "Group")} {groups} {language} bind:value={form.group} onCreate={createGroup} />
+        </div><label class="check">
           <input type="checkbox" bind:checked={form.active} />
           {t("启用", "Active")}
         </label>{:else}<label>
@@ -585,11 +615,9 @@
 {#if bulkOpen}<div class="overlay">
     <section class="slide-panel">
       <h2>{t("批量编辑", "Bulk edit")} · {selected.length}</h2>
-      {#if tab === "roster"}<label>
-          {t("分组（留空保持不变）", "Group (blank keeps current)")}<input
-            bind:value={bulkGroup}
-          />
-        </label><label>
+      {#if tab === "roster"}<div class="group-field">
+          {t("分组", "Group")}<GroupPicker label={t("分组", "Group")} {groups} {language} bind:value={bulkGroup} keepCurrent onCreate={createGroup} />
+        </div><label>
           {t("启用状态", "Active status")}<select bind:value={bulkActive}>
             <option value="">{t("保持不变", "Keep unchanged")}</option><option
               value="true"
@@ -678,8 +706,8 @@
           </thead><tbody>
             {#each changes as c}<tr class:rejected={["reject", "rejected"].includes(String(c.action || c.status).toLowerCase()) || c.rejected === true}>
                 <td>{c.row}</td><td>{importActionLabel(c.action)}</td><td>{c.id}</td><td>
-                  {#each fields(c.before) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}
-                </td><td>{#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}<div><b>{importFieldLabel(key, t)}:</b> {display(value)}</div>{/each}</td><td>{c.notes || c.reason}</td><td>
+                  {#each fields(c.before) as [key, value]}{@render previewField(key, value)}{/each}
+                </td><td>{#each fields(c.after, c.action === "update" || c.action === "updated" ? c.before : null) as [key, value]}{@render previewField(key, value)}{/each}</td><td>{c.notes || c.reason}</td><td>
                   {c.aliasImpact || 0}
                 </td>
               </tr>{:else}<tr><td colspan="100" class="empty-changes">{t("此文件没有变更", "No changes in this file")}</td></tr>{/each}
@@ -697,7 +725,12 @@
     </section>
   </div>{/if}
 
+{#snippet previewField(key: string, value: unknown)}
+  <div><b>{importFieldLabel(key, t)}:</b> {#if key === "group"}<GroupCode code={value} {groups} {language} />{:else}{display(value)}{/if}</div>
+{/snippet}
+
 <style>
+  .group-field { display: grid; gap: 4px; margin: 8px 0; }
   .rejected { background: #fff0f0; color: #8a1c1c; }
   .import-help { color: #596273; font-size: 12px; line-height: 1.5; }
   .config-workspace {

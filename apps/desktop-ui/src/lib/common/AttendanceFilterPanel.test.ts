@@ -43,6 +43,32 @@ describe("AttendanceFilterPanel", () => {
     expect(container.textContent).not.toContain("groups 0/0");
   });
 
+  it("includes historical codes and distinguishes a legacy code from actual Ungrouped", async () => {
+    const onRows = vi.fn();
+    const rows = [
+      { canonicalName: "Historical", group: "OLD" },
+      { canonicalName: "Unassigned", group: "__UNGROUPED__" },
+      { canonicalName: "Legacy", group: "未分组" },
+    ];
+    const { container } = render(AttendanceFilterPanel, {
+      rows, configGroups: [{ code: "未分组", name: "Legacy name" }], mode: "roster", onRows,
+    });
+    const section = container.querySelector('[data-section="group"]')!;
+    expect(section.querySelector('[data-filter-focus="group:OLD"]')).toBeTruthy();
+    expect(section.querySelector('[data-filter-focus="group:未分组"]')).toBeTruthy();
+    const ungrouped = section.querySelector('[data-filter-focus="group:"]')!;
+    expect(ungrouped.textContent).toContain("Ungrouped");
+    await fireEvent.click(ungrouped);
+    expect(onRows.mock.lastCall?.[0]).toEqual(expect.arrayContaining([rows[0], rows[2]]));
+    expect(onRows.mock.lastCall?.[0]).not.toContain(rows[1]);
+
+    await fireEvent.input(screen.getByRole("searchbox", { name: "Search groups" }), { target: { value: "lEgAcY nAmE" } });
+    expect((section.querySelector('[data-filter-focus="group:OLD"]')?.closest(".chip-wrapper") as HTMLElement).hidden).toBe(true);
+    expect((section.querySelector('[data-filter-focus="group:未分组"]')?.closest(".chip-wrapper") as HTMLElement).hidden).toBe(false);
+    await fireEvent.input(screen.getByRole("textbox", { name: "Search names or groups" }), { target: { value: "lEgAcY nAmE" } });
+    expect(onRows.mock.lastCall?.[0]).toEqual([rows[2]]);
+  });
+
   it("filters camera-off rows with the now basis", async () => {
     const onRows = vi.fn();
     const rows = [

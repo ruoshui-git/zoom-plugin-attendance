@@ -3,6 +3,7 @@
   import { compareGroupCodes, groupCodeIssue, groupDisplay, groupIdentity, matchesGroupSearch, trimGroupCode } from "../group-label";
   import { codeIssueText, parseGroupPatterns } from "../group-management";
   import { toCssPx } from "../css-zoom";
+  import Tooltip from "./Tooltip.svelte";
   import type { RosterGroup } from "../models";
 
   export let groups: readonly RosterGroup[] = [];
@@ -27,7 +28,8 @@
   let issue: ReturnType<typeof groupCodeIssue>;
   const t = (zh: string, en: string) => language.startsWith("zh") ? zh : en;
 
-  $: current = value === null ? t("保持不变", "Keep current") : groupDisplay(value, groups, language).label;
+  $: display = groupDisplay(value, groups, language);
+  $: current = value === null ? t("保持不变", "Keep current") : display.label;
   $: options = [...groups].filter((group) => (!pattern || !group.code.includes("*"))
     && matchesGroupSearch(group.code, groups, query, language))
     .sort((a, b) => compareGroupCodes(a.code, b.code));
@@ -84,10 +86,11 @@
     }
   }
   function keys(event: KeyboardEvent) {
+    if (!open) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); }
     if (event.target === input && event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
-      if (code && (exists || !issue)) void add();
+      if (code && (exists || (!issue && !options.length))) void add();
       else popup.querySelector("button")?.focus();
     }
     if (event.target === input && event.key === "ArrowDown") {
@@ -103,16 +106,20 @@
 
 <svelte:window onpointerdown={(event) => { if (open && !host.contains(event.target as Node)) close(); }}
   onresize={() => { if (open) place(); }} />
+<svelte:document onscrollcapture={(event) => { if (open && event.target !== popup) place(); }} />
 
-<div class="picker" bind:this={host} onfocusout={(event) => { if (open && event.relatedTarget && !host.contains(event.relatedTarget as Node)) close(); }}>
-  <button type="button" class="trigger" bind:this={anchor} onclick={show} aria-expanded={open} aria-label={pattern ? label : `${label}, ${current}`}>
-    {pattern ? (placeholder || label) : current}<span aria-hidden="true">▾</span>
-  </button>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="picker" role="group" aria-label={label} bind:this={host} onkeydown={keys}
+  onfocusout={(event) => { if (open && event.relatedTarget && !host.contains(event.relatedTarget as Node)) close(); }}>
+  <Tooltip text={!open && !pattern && value !== null ? display.name : ""}>
+    <button type="button" class="trigger" bind:this={anchor} onclick={show} aria-expanded={open} aria-label={pattern ? label : `${label}, ${current}`}>
+      {pattern ? label : current}<span aria-hidden="true">▾</span>
+    </button>
+  </Tooltip>
   {#if open}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="popup" role="group" aria-label={label} style={position} bind:this={popup} onkeydown={keys}>
+    <div class="popup" style={position} bind:this={popup}>
       <input bind:this={input} bind:value={query} oninput={() => error = ""} onpaste={paste}
-        aria-label={label} placeholder={pattern ? placeholder : t("搜索代码或名称", "Search code or name")} />
+        aria-label={label} placeholder={pattern ? placeholder.replace(/\n/g, ", ") : t("搜索代码或名称", "Search code or name")} />
       {#if !pattern}
         {#if keepCurrent && !code}<button type="button" onclick={() => select(null)}>{t("保持不变", "Keep current")}</button>{/if}
         {#if matchesGroupSearch("", groups, query, language)}<button type="button" onclick={() => select("")}>{t("未分组", "Ungrouped")}</button>{/if}
@@ -133,6 +140,7 @@
 
 <style>
   .trigger { display: flex; justify-content: space-between; width: 100%; text-align: left; gap: 8px; }
+  .picker > :global(.tip) { display: flex; width: 100%; }
   .popup { position: fixed; z-index: 1050; display: grid; gap: 4px; box-sizing: border-box; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px; box-shadow: 0 8px 24px #18253b30; }
   .popup input { min-width: 0; width: 100%; }
   .popup button { display: block; text-align: left; white-space: normal; overflow-wrap: anywhere; }

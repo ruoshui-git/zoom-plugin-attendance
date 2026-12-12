@@ -16,6 +16,28 @@ export function codeIssueText(issue: ReturnType<typeof groupCodeIssue>, t: Trans
 const fields = ["includedSubgroups", "groupSortOrder"] as const;
 const references = (token: string, code: string) => !token.includes("*") && groupIdentity(token) === code;
 
+export function groupUsage(roster: readonly { group?: string; active?: boolean }[], profiles: readonly MeetingProfile[]) {
+  const counts = new Map<string, { total: number; inactive: number; profiles: number }>();
+  const countFor = (code: string) => {
+    const count = counts.get(code) ?? { total: 0, inactive: 0, profiles: 0 };
+    counts.set(code, count);
+    return count;
+  };
+  for (const person of roster) {
+    const code = groupIdentity(person.group);
+    if (!code) continue;
+    const count = countFor(code);
+    count.total++;
+    if (person.active === false) count.inactive++;
+  }
+  for (const profile of profiles) {
+    const exactCodes = new Set(fields.flatMap((field) => (profile[field] || [])
+      .filter((token) => !token.includes("*")).map(groupIdentity)).filter(Boolean));
+    for (const code of exactCodes) countFor(code).profiles++;
+  }
+  return counts;
+}
+
 export function groupImpact(code: string, roster: readonly { group?: string; active?: boolean }[], profiles: readonly MeetingProfile[], to?: string) {
   const members = roster.filter((person) => groupIdentity(person.group) === code);
   const affected = profiles.flatMap((profile) => {
@@ -34,6 +56,7 @@ export function groupImpact(code: string, roster: readonly { group?: string; act
 
 export function parseGroupPatterns(input: string, groups: readonly RosterGroup[]): { values: string[]; issue?: ReturnType<typeof groupCodeIssue> } {
   const tokens = input.split(/,|\r?\n/u).filter((token) => trimGroupCode(token));
+  const codes = [...groups];
   const values: string[] = [];
   for (const raw of tokens) {
     const token = trimGroupCode(raw);
@@ -42,11 +65,21 @@ export function parseGroupPatterns(input: string, groups: readonly RosterGroup[]
       values.push(token);
       continue;
     }
-    if (!groups.some((group) => groupIdentity(group.code) === token)) {
-      const issue = groupCodeIssue(raw, groups);
+    if (!codes.some((group) => groupIdentity(group.code) === token)) {
+      const issue = groupCodeIssue(raw, codes);
       if (issue) return { issue, values: [] };
+      codes.push({ code: token, name: "" });
     }
     values.push(token);
   }
   return { values };
+}
+
+export function groupOptionsWithCodes(groups: readonly RosterGroup[], codes: readonly unknown[]): RosterGroup[] {
+  const options = new Map(groups.map((group) => [groupIdentity(group.code), group]));
+  for (const value of codes) {
+    const code = groupIdentity(value);
+    if (code && !options.has(code)) options.set(code, { code, name: "" });
+  }
+  return [...options.values()];
 }
