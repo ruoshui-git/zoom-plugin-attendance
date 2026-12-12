@@ -93,6 +93,7 @@ describe("attendance profile workspace", () => {
       includedSubgroups: [" legacy, old ", "  A**?  ", "a", "New-2", "NEW**?[x]", "B"],
       groupSortOrder: [" A ", "A*"],
     });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText("Name (required)")).toBeNull());
+    expect(fetchMock).toHaveBeenCalledWith("/api/config/groups");
   });
 });

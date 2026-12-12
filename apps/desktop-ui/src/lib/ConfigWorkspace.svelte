@@ -581,7 +581,7 @@
             placeholder={t("留空自动生成", "Auto-generated when blank")}
           />
         </label><div class="group-field">
-          {t("分组", "Group")}<GroupPicker label={t("分组", "Group")} {groups} {language} bind:value={form.group} onCreate={createGroup} />
+          {t("分组代码", "Group code")}<GroupPicker label={t("分组代码", "Group code")} {groups} {language} bind:value={form.group} onCreate={createGroup} />
         </div><label class="check">
           <input type="checkbox" bind:checked={form.active} />
           {t("启用", "Active")}
@@ -616,7 +616,7 @@
     <section class="slide-panel">
       <h2>{t("批量编辑", "Bulk edit")} · {selected.length}</h2>
       {#if tab === "roster"}<div class="group-field">
-          {t("分组", "Group")}<GroupPicker label={t("分组", "Group")} {groups} {language} bind:value={bulkGroup} keepCurrent onCreate={createGroup} />
+          {t("分组代码", "Group code")}<GroupPicker label={t("分组代码", "Group code")} {groups} {language} bind:value={bulkGroup} keepCurrent onCreate={createGroup} />
         </div><label>
           {t("启用状态", "Active status")}<select bind:value={bulkActive}>
             <option value="">{t("保持不变", "Keep unchanged")}</option><option

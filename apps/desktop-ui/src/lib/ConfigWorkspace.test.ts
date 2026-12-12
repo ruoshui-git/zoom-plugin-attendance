@@ -103,7 +103,7 @@ describe("configuration import preview component", () => {
     await fireEvent.click(screen.getByText("Select all filtered"));
     await fireEvent.click(screen.getByText("Bulk edit"));
     expect(screen.getByText("Bulk edit · 1")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Group, Keep current" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Group code, Keep current" })).toBeTruthy();
     expect(screen.getByLabelText("Active status")).toBeTruthy();
   });
 
