@@ -772,7 +772,7 @@
 {/snippet}
 
 <style>
-  .group-field { display: grid; gap: 4px; margin: 8px 0; }
+  .group-field { display: grid; gap: 6px; margin: 15px 0; font-size: 12px; color: #555e6b; }
   .rejected { background: #fff0f0; color: #8a1c1c; }
   .import-help { color: #596273; font-size: 12px; line-height: 1.5; }
   .config-workspace {
