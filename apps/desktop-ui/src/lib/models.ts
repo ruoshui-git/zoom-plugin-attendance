@@ -248,6 +248,11 @@ export interface RosterPerson {
   updatedAt: string;
 }
 
+export interface RosterGroup {
+  code: string;
+  name: string;
+}
+
 export interface AliasMapping {
   id?: number;
   zoomName: string;

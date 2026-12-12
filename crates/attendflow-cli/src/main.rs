@@ -10,6 +10,7 @@
 
 mod config;
 mod connection;
+mod groups;
 mod link;
 mod serve;
 mod record;

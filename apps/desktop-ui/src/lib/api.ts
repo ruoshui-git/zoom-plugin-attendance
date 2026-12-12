@@ -1,6 +1,7 @@
 import { get as read } from "svelte/store";
 import { getExampleConfigBundle } from "./example-config-data";
 import { setUiLanguage } from "./i18n-core";
+import type { RosterGroup } from "./models";
 import * as s from "./stores";
 import { t, confirmDialog } from "./ui";
 import { toast } from "./toast";
@@ -25,6 +26,70 @@ export async function get(path: string) {
   const response = await fetch(path);
   if (!response.ok) throw Error(`${response.status}`);
   return response.json();
+}
+
+export type GroupRevisions = Record<"groups" | "roster" | "profiles", number>;
+export type GroupMutationResult = { revisions: GroupRevisions };
+export type RenameGroupRequest = { from: string; to: string; name?: string; expectedRevisions: GroupRevisions };
+export type DeleteGroupRequest = { code: string; expectedRevisions: GroupRevisions };
+export type GroupCsvSource = { csv: string; csvBytes?: never } | { csvBytes: number[]; csv?: never };
+export type GroupCsvChange = {
+  row: number;
+  action: "Add" | "Update" | "Delete" | "Reject";
+  code: string;
+  before: RosterGroup | null;
+  after: RosterGroup | null;
+  notes: string;
+};
+export type GroupCsvPreview = { expectedRevisions: GroupRevisions; value: RosterGroup[]; changes: GroupCsvChange[] };
+export type GroupCsvCommit = GroupCsvSource & { expectedRevisions: GroupRevisions };
+export type GroupConflict =
+  | { error: "stale_revision"; key: keyof GroupRevisions; revision: number }
+  | { error: "code_conflict" }
+  | { error: "would_widen_profile"; profiles: string[] };
+
+export class GroupApiError extends Error {
+  constructor(readonly status: number, readonly data: GroupConflict | { error?: string; message?: string }) {
+    super(("message" in data && data.message) || data.error || String(status));
+  }
+}
+
+async function postGroups<T>(path: string, body: object): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new GroupApiError(response.status, await response.json().catch(() => ({})));
+  return response.json();
+}
+
+export function getRosterGroups(): Promise<{ revision: number; value: RosterGroup[] }> {
+  return get("/api/config/groups");
+}
+
+export function saveRosterGroups(groups: RosterGroup[]): Promise<void> {
+  return saveConfig("groups", groups);
+}
+
+export function renameRosterGroup(body: RenameGroupRequest): Promise<GroupMutationResult> {
+  return postGroups("/api/groups/rename", body);
+}
+
+export function deleteRosterGroup(body: DeleteGroupRequest): Promise<GroupMutationResult> {
+  return postGroups("/api/groups/delete", body);
+}
+
+export function previewRosterGroupsCsv(body: GroupCsvSource): Promise<GroupCsvPreview> {
+  return postGroups("/api/config/groups/import/preview", body);
+}
+
+export function commitRosterGroupsCsv(body: GroupCsvCommit): Promise<GroupMutationResult> {
+  return postGroups("/api/config/groups/import/commit", body);
+}
+
+export function rosterGroupsCsvExportUrl(language: string): string {
+  return `/api/config/groups/export?language=${language.startsWith("zh") ? "zh" : "en"}`;
 }
 export async function startNewRecord() {
   const response = await fetch("/api/live/new-record", { method: "POST" });
@@ -113,9 +178,9 @@ function invalidateRecord(id?: string) { if (id) recordCache.delete(id); }
 export async function loadConfig() {
   const configs: any = {};
   const revisions: any = {};
-  for (const key of ["roster", "aliases", "profiles", "settings"]) {
+  for (const key of ["roster", "aliases", "profiles", "settings", "groups"]) {
     try {
-      const data = await get(`/api/config/${key}`);
+      const data = key === "groups" ? await getRosterGroups() : await get(`/api/config/${key}`);
       configs[key] = data.value;
       revisions[key] = data.revision;
     } catch {
