@@ -1,6 +1,6 @@
 # Contracts (frozen)
 
-**v2.1, 2026-12-12, milestone RG:** v2.0 added §9–§13 (roster groups, D-018..D-023); v2.1 adds §14, amendments after review RGC (D-024, D-025), which take precedence. §1–§8 are unchanged.
+**v2.2, 2026-12-12, milestone RG:** v2.0 added §9–§13 (roster groups, D-018..D-023); v2.1 added §14 (amendments after review RGC, D-024, D-025); v2.2 adds §15 (after review RG2R). Later sections take precedence. §1–§8 are unchanged.
 
 **v1.4, 2026-12-10, milestone ZR** (v1.1 = v1.0 amended after independent review ZRC, see
 `REVIEW_FINDINGS.md`; v1.2 corrects the client IDs in §1, D-013; v1.3 adds `state` prefix
@@ -480,3 +480,13 @@ These rules **take precedence** over §9–§13 wherever the two differ.
       (AttendFlow's seed stays append-only for those).
     - Both Desktop example-data entry points (`api.ts`) send `rosterGroups`, and it's
       committed with the rest of the seed.
+
+## §15 Amendments after review RG2R (v2.2, 2026-12-12)
+1. **Clear tokens vs legacy codes (RG2R-02):**
+   - In a roster CSV group cell, a value that exactly equals an existing group code (after trimming) always means that code.
+   - Only otherwise do `__UNGROUPED__`, `未分组` and `Ungrouped` (any case) clear the group.
+2. **Roster export round trip (RG2R-04):** roster CSV export writes `未分组` (ZH export) or `Ungrouped` (EN export) for an ungrouped person, never an empty cell. Re-importing an export therefore restores every assignment.
+3. **Stale drafts (RG2R-01):**
+   - A roster or profile save (single and bulk) may only overwrite `group` / `includedSubgroups` / `groupSortOrder` values the operator actually changed. Alternatively it is rejected when the config changed since the draft opened.
+   - Either way, a draft opened before a rename or delete can't restore the old code.
+   - Desktop: the existing revision check on `PUT /api/config/roster|profiles` already rejects stale writes. The UI must reload and keep the operator's edits, not resend stale data blindly.
