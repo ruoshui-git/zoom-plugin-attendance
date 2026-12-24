@@ -542,6 +542,14 @@ fn meetings_dir() -> PathBuf {
         .join(attendflow_paths::APP_DIR)
         .join("meetings")
 }
+/// Page links the desktop window hands to the default browser. Anything else keeps
+/// the in-app window behavior.
+fn opens_in_browser(url: &str) -> bool {
+    url == "https://marketplace.zoom.us/user/installed"
+        || url.starts_with("https://ko-fi.com/")
+        || url.starts_with("https://github.com/sponsors/")
+}
+
 fn origin_allowed(origin: Option<&str>, port: u16, allowed: &[String]) -> bool {
     let Some(o) = origin else { return false };
     o == format!("http://127.0.0.1:{port}")
@@ -1004,9 +1012,9 @@ pub fn app(connect: bool) -> anyhow::Result<()> {
     let _webview = wry::WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&url)
         .with_new_window_req_handler(|url, _| {
-            if url == "https://marketplace.zoom.us/user/installed" {
+            if opens_in_browser(&url) {
                 if let Err(error) = open_browser(&url) {
-                    log::info!("could not open Zoom Added Apps: {error}");
+                    log::info!("could not open the link in the browser: {error}");
                 }
                 wry::NewWindowResponse::Deny
             } else {
@@ -1996,6 +2004,17 @@ mod tests {
         let dev = ["http://localhost:5173".to_string()];
         assert!(host_allowed(Some("localhost:5173"), 47812, &dev));
         assert!(!host_allowed(Some("localhost:5174"), 47812, &dev));
+    }
+    #[test]
+    fn only_known_links_open_in_browser() {
+        assert!(opens_in_browser("https://marketplace.zoom.us/user/installed"));
+        assert!(opens_in_browser("https://ko-fi.com/example"));
+        assert!(opens_in_browser("https://github.com/sponsors/example"));
+        assert!(!opens_in_browser("http://ko-fi.com/example"));
+        assert!(!opens_in_browser("https://ko-fi.com.evil.test/example"));
+        assert!(!opens_in_browser("https://github.com/example"));
+        assert!(!opens_in_browser("https://marketplace.zoom.us/other"));
+        assert!(!opens_in_browser("http://127.0.0.1:47812/"));
     }
     #[test]
     fn origin_whitelist() {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import appIcon from "../assets/app-icon.png";
   import { tick } from "svelte";
+  import { SPONSOR_LINKS } from "../lib/sponsor-links";
   import {
     meeting,
     record,
@@ -348,6 +349,16 @@
           "Local-only attendance records",
         )}
       </small>
+      {#if SPONSOR_LINKS.kofi || SPONSOR_LINKS.githubSponsors}
+        <div class="sponsor-links">
+          {#if SPONSOR_LINKS.kofi}
+            <a href={SPONSOR_LINKS.kofi} target="_blank" rel="noopener noreferrer">{t("通过 Ko-fi 赞助", "Support on Ko-fi")}</a>
+          {/if}
+          {#if SPONSOR_LINKS.githubSponsors}
+            <a href={SPONSOR_LINKS.githubSponsors} target="_blank" rel="noopener noreferrer">{t("通过 GitHub Sponsors 赞助", "Sponsor on GitHub")}</a>
+          {/if}
+        </div>
+      {/if}
     </div>
   </div>
 </section>
@@ -360,4 +371,6 @@
   .ui-scale-ticks{display:flex;justify-content:space-between;padding:0 6px;margin-top:-2px}
   .ui-scale-ticks span{width:5px;height:5px;border-radius:50%;background:var(--line-strong)}
   .ui-scale-ticks span.active{background:var(--accent)}
+  .sponsor-links{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:11px}
+  .sponsor-links a{color:var(--accent)}
 </style>

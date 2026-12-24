@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
+import { SPONSOR_LINKS } from "../lib/sponsor-links";
 import { uiScale } from "../lib/stores";
 import SettingsPage from "./SettingsPage.svelte";
 
@@ -29,6 +30,30 @@ describe("SettingsPage UI size slider", () => {
     expect(get(uiScale)).toBe("large");
     expect(success).toHaveBeenCalledTimes(1);
     expect(success).toHaveBeenCalledWith("Settings panel UI size set to Large.");
+  });
+});
+
+describe("SettingsPage donation links", () => {
+  const original = { ...SPONSOR_LINKS };
+  afterEach(() => {
+    cleanup();
+    Object.assign(SPONSOR_LINKS, original);
+  });
+
+  it("shows no donation links while both addresses are empty", () => {
+    Object.assign(SPONSOR_LINKS, { kofi: "", githubSponsors: "" });
+    render(SettingsPage);
+    expect(screen.queryByRole("link", { name: "Support on Ko-fi" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Sponsor on GitHub" })).toBeNull();
+  });
+
+  it("shows only the link whose address is set", () => {
+    Object.assign(SPONSOR_LINKS, { kofi: "https://ko-fi.com/example", githubSponsors: "" });
+    render(SettingsPage);
+    const link = screen.getByRole("link", { name: "Support on Ko-fi" });
+    expect(link.getAttribute("href")).toBe("https://ko-fi.com/example");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(screen.queryByRole("link", { name: "Sponsor on GitHub" })).toBeNull();
   });
 });
 
