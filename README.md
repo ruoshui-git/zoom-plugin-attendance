@@ -122,13 +122,10 @@ Release builds have the Marketplace public client ID built in, so users only cli
 Continuing development: start with [docs/HANDOFF.md](docs/HANDOFF.md). Publishing (Zoom App
 Marketplace review, Microsoft Store, website): [docs/publishing/README.md](docs/publishing/README.md).
 
-<!-- Donation links. Fill in the Ko-fi username, drop any page that is not live yet, then remove this comment wrapper.
 ## Support the project
 
 AttendFlow Desktop is free, and so is every feature. If you find it useful, you can chip in
-toward the cost of developing it: [Ko-fi](https://ko-fi.com/KOFI_USERNAME) ·
-[GitHub Sponsors](https://github.com/sponsors/ruoshui-git)
--->
+toward the cost of developing it: [ko-fi.com/attendflow](https://ko-fi.com/attendflow).
 
 ## Security
 
