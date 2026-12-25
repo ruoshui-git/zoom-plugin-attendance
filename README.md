@@ -125,7 +125,8 @@ Marketplace review, Microsoft Store, website): [docs/publishing/README.md](docs/
 ## Support the project
 
 AttendFlow Desktop is free, and so is every feature. If you find it useful, you can chip in
-toward the cost of developing it: [ko-fi.com/attendflow](https://ko-fi.com/attendflow).
+toward the cost of developing it on [Ko-fi](https://ko-fi.com/attendflow) or
+[GitHub Sponsors](https://github.com/sponsors/ruoshui-git).
 
 ## Security
 
